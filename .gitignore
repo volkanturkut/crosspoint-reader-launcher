@@ -22,3 +22,6 @@
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Local build logs
+/build_log.txt
