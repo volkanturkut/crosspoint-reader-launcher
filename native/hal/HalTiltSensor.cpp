@@ -166,17 +166,17 @@ void HalTiltSensor::update(const uint8_t mode, const uint8_t orientation, const 
     return;
   }
 
-  // State machine: wake up or sleep based on the enabled flag
-  if ((mode != CrossPointTiltPageTurn::TILT_OFF) && !_isAwake) {
+  // State machine: sample only while tilt is enabled AND a reader is open.
+  // (The ESP32 firmware keeps the IMU awake whenever tilt is enabled; on
+  // Android the launcher stays in the foreground all day, so the phone's
+  // gyroscope is stopped again as soon as the reader is left.)
+  const bool wantSampling = (mode != CrossPointTiltPageTurn::TILT_OFF) && inReader;
+  if (wantSampling && !_isAwake) {
     _isAwake = wake();
     return;
-  } else if ((mode == CrossPointTiltPageTurn::TILT_OFF) && _isAwake) {
-    _isAwake = !deepSleep();
-    return;
   }
-
-  // If disabled, skip the rest of the polling logic in non-reader activities
-  if ((mode == CrossPointTiltPageTurn::TILT_OFF) || !inReader) {
+  if (!wantSampling) {
+    if (_isAwake) deepSleep();
     return;
   }
 
