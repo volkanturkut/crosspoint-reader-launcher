@@ -97,9 +97,10 @@ set(CP_DEFINES
   FREEINK_UI_COMPONENT_STYLE=0
   CROSSPOINT_EMULATED=1
   CROSSPOINT_ANDROID=1
-  # The Android host is the touch controller: builds the firmware's touch UI
-  # (tap zones, list rows, toolbar buttons, on-screen keyboard) on the X4 profile.
-  FREEINK_CAP_TOUCH=1
+  # Touch (FREEINK_CAP_TOUCH) is not forced: the X4 Pro profile selects the
+  # GT911 touch configuration, so the firmware's touch UI (tap zones, list
+  # rows, toolbar buttons, on-screen keyboard, edge light swipes) is compiled
+  # from the device profile itself, exactly as upstream's x4pro env does.
   # Runtime vector fonts (TTF/OTF) via the SDK's FreeInkFont engine: upstream
   # platformio.ini always sets these two FreeType module options.
   FREEINK_FONT_ENABLE_AUTOHINT=1
