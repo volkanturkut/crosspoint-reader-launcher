@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
             return insets;
         });
         WifiBridge.init(this);
+        ImuBridge.init(this);
         startBatteryUpdates();
         NativeBridge.start(this);
         requestHomeRoleIfNeeded();

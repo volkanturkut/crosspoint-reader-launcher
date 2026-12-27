@@ -168,6 +168,9 @@ void initWifiBridgeJni(JNIEnv* env);
 // src/secure_client_android.cpp: JavaVM and JNI hooks for TlsBridge.java.
 void setTlsBridgeVm(JavaVM* vm);
 void initTlsBridgeJni(JNIEnv* env);
+// hal/HalTiltSensor.cpp: JavaVM and JNI hooks for ImuBridge.java (gyroscope).
+void setImuBridgeVm(JavaVM* vm);
+void initImuBridgeJni(JNIEnv* env);
 
 namespace {
 
@@ -336,6 +339,10 @@ void firmwareLoopOnce() {
   scene.wifiOn = WiFi.getMode() != WIFI_MODE_NULL;
   bleturner::tick(scene);
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
+  // Tilt page turn (same call as upstream main.cpp's loop): the upstream
+  // state machine polls the phone gyroscope only while tilt is enabled and a
+  // reader is open; the reader consumes the events through ReaderUtils.
+  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
   activityManager.loop();
   delay(10);
 }
@@ -371,10 +378,12 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   g_vm = vm;
   setWifiBridgeVm(vm);
   setTlsBridgeVm(vm);
+  setImuBridgeVm(vm);
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
   initWifiBridgeJni(env);
   initTlsBridgeJni(env);
+  initImuBridgeJni(env);
   jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
   if (local) {
     g_activityClass = static_cast<jclass>(env->NewGlobalRef(local));

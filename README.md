@@ -20,7 +20,8 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
 | `lib/hal/HalDisplay` | `native/hal/HalDisplay.*`: 800x480 1-bit framebuffer + overlay grayscale planes (LSB/MSB masks as written by `GfxRenderer::grayPlanePixel`). The host composites 4-level gray and rotates to 480x800 for the phone screen. |
 | `lib/hal/HalStorage` | `native/hal/HalStorage.*`: POSIX files; firmware paths (`/books`, `/.crosspoint`, `/fonts`) map onto the app's external files dir. SdFat open-flag semantics preserved (update streams readable while written). |
 | `lib/hal/HalGPIO` | `native/hal/HalGPIO.*`: firmware built with `FREEINK_CAP_TOUCH=1`; Android MotionEvents become the firmware's touch events (tap / swipe / long press, 800x480 native frame) and keys become the X4's physical buttons. |
-| `HalClock`, `HalPowerManager`, `HalSystem`, `HalFrontlight`, `HalTiltSensor`, `HalMemory` | `native/hal/*`: phone clock, real battery percentage (Java `BatteryManager` → JNI), no front light / IMU / deep sleep. |
+| `HalClock`, `HalPowerManager`, `HalSystem`, `HalFrontlight`, `HalMemory` | `native/hal/*`: phone clock, real battery percentage (Java `BatteryManager` → JNI), no front light / deep sleep. |
+| `HalTiltSensor` (tilt page turn) | `native/hal/HalTiltSensor.cpp` is the upstream tilt state machine, fed by the phone gyroscope: `app/.../ImuBridge.java` registers `SensorManager` `TYPE_GYROSCOPE` when `HalTiltSensor::wake()` runs (tilt enabled), converts rad/s to deg/s, and the firmware polls it at 20 Hz. Same 270°/s flick threshold, cooldown and orientation mapping as upstream. |
 | Arduino `WiFi` / `Network` | `native/shim/WiFi.h` + `native/src/wifi_bridge.cpp` → `app/.../WifiBridge.java`: real phone Wi-Fi state (system default network callback), network scan, join via the system `WifiNetworkSpecifier` prompt, DNS via `getaddrinfo`. `softAP()` starts Android's **local-only hotspot** (`WifiManager.startLocalOnlyHotspot`); the system picks the SSID/passphrase, which `softAPSSID()/softAPPassword()` report back to the firmware UI. |
 | `ESPmDNS.h` (Arduino mDNS responder) | `native/src/mdns_responder.cpp`: a small RFC 6762 responder on 224.0.0.251:5353 (with `WifiManager.MulticastLock`) answering A / PTR / SRV / TXT for `<host>.local`, `_http._tcp` (port = the bound HTTP port) and `_services._dns-sd`. |
 | `DNSServer.h` (captive portal DNS) | `native/src/dns_server.cpp`: UDP responder for the AP mode. Android apps cannot bind port 53, so it reports failure and the captive portal does not run; the hotspot IP/URL on screen still works. |
@@ -72,7 +73,7 @@ native/       NDK CMake project producing libcrosspoint.so
               wifi_client, secure_client_android, ota_stub ...
   third_party PNGdec 1.1.6, JPEGDEC, AnimatedGIF, ArduinoJson 7.4.2, QRCode (platformio.ini pins;
               vendored sources only)
-app/          MainActivity (HOME + LAUNCHER), NativeBridge (JNI), WifiBridge, TlsBridge
+app/          MainActivity (HOME + LAUNCHER), NativeBridge (JNI), WifiBridge, TlsBridge, ImuBridge
 books/        sample EPUBs used for testing (Project Gutenberg + upstream test EPUBs)
 docs/screenshots/upstream-ui/   on-device screenshots
 ```
@@ -99,6 +100,11 @@ headers (`scripts/build_html.py`) during configure.
   Settings and caches live in `.crosspoint/` next to it.
 * Reading: swipe (or volume keys) to turn pages, centre tap opens the firmware reader toolbar
   (page slider, Contents, Text, More). Settings and progress persist in `.crosspoint/`.
+  With **Settings → Reading → Tilt Page Turn** set to Normal (or Inverted), a quick flick of the
+  phone left/right turns the page (upstream `HalTiltSensor` → `ReaderUtils::detectPageTurn`). Debug
+  builds also accept an injected rotation-rate sample so the path can be tested without moving the
+  phone: `adb shell am broadcast -a com.crosspoint.reader.GYRO_SAMPLE --ef gx 400 --ef gy 0 --ef gz 0`
+  (deg/s; `-400` for the previous page).
 * File Transfer: Home → File Transfer → Join Network → pick the network the phone is already on →
   the screen shows `http://<phone-ip>:8080/` and a QR code for the firmware web UI; the firmware
   also advertises `crosspoint.local` and `_http._tcp` over mDNS. Wi-Fi scan needs the runtime
@@ -139,7 +145,9 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
 * Calibre Wireless works with the CrossPoint device plugin over its own UDP 8134 discovery +
   WebSocket upload (verified with the plugin's `ws_client.py`). Calibre itself was not installed on
   the test PC, so the plugin was exercised directly rather than through the Calibre GUI.
-* Hardware front light, IMU tilt page-turn and BLE page turner are absent.
+* Hardware front light and the BLE page turner are absent. Tilt page-turn uses the phone's
+  gyroscope (Settings → Reading → Tilt Page Turn: Normal / Inverted; the firmware's upstream
+  `HalTiltSensor` state machine and `ReaderUtils::detectPageTurn` do the rest).
 * AnimatedGIF's `MAX_WIDTH` limit matches upstream (3072).
 
 ### Phone settings that matter
