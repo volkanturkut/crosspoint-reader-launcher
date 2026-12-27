@@ -111,6 +111,14 @@ headers (`scripts/build_html.py`) during configure.
     return to CrossPoint).
   * The firmware's hot-spot file transfers, WebDAV, settings API and the WebSocket fast upload work
     in both modes.
+* Calibre Wireless: Home → File Transfer → Calibre Wireless → pick the network → the screen shows
+  the setup instructions and status. In Calibre, with the CrossPoint Reader device plugin installed
+  (https://github.com/crosspoint-reader/calibre-plugins) and "Send to device", the plugin's own
+  `discover_device()` finds the phone by broadcasting `hello` to UDP 8134 (the firmware answers
+  `crosspoint (on crosspoint);8081`, the real WebSocket port) and uploads over the WebSocket fast
+  upload path. Verified on the phone with the plugin's unmodified `crosspoint_reader/ws_client.py`:
+  discovery in 0.04 s, a 3.1 MB EPUB in 0.68 s (4706 KB/s) with the screen showing
+  `Received: <name>`.
 
 ## Diagnostics
 
@@ -128,8 +136,9 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   as the firmware does for these fetches).
 * No ESP OTA partitions / LCP DRM; DRM-protected EPUBs are not readable. The OTA screen checks
   GitHub for a release (works) but cannot install an ESP firmware image on a phone.
-* Calibre wireless needs mDNS + a TCP server on port 54982 (discovery uses mDNS, so it cannot be
-  found automatically; the firmware's web UI / OPDS cover manual transfer instead).
+* Calibre Wireless works with the CrossPoint device plugin over its own UDP 8134 discovery +
+  WebSocket upload (verified with the plugin's `ws_client.py`). Calibre itself was not installed on
+  the test PC, so the plugin was exercised directly rather than through the Calibre GUI.
 * Hardware front light, IMU tilt page-turn and BLE page turner are absent.
 * AnimatedGIF's `MAX_WIDTH` limit matches upstream (3072).
 
