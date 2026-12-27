@@ -1,5 +1,7 @@
-// Compile-time stand-in for the Arduino-ESP32 DNSServer (captive portal for the
-// file-transfer AP mode; not available on Android).
+// Arduino-ESP32 DNSServer API (captive portal responder for the firmware's AP
+// mode), implemented on Android in native/src/dns_server.cpp. Note: Android
+// apps cannot bind port 53, so start() fails there and the captive portal is
+// not available; the AP screen's IP/URL still works.
 #pragma once
 
 #include <Arduino.h>
@@ -19,8 +21,17 @@ enum class DNSReplyCode {
 
 class DNSServer {
  public:
-  bool start(uint16_t, const String&, const IPAddress&) { return false; }
-  void stop() {}
-  void processNextRequest() {}
-  void setErrorReplyCode(const DNSReplyCode&) {}
+  DNSServer();
+  ~DNSServer();
+  bool start(uint16_t port, const String& domainName, const IPAddress& resolvedIP);
+  void stop();
+  void processNextRequest();
+  void setErrorReplyCode(const DNSReplyCode& code) { _errorReplyCode = code; }
+
+ private:
+  uint16_t _port = 53;
+  String _domainName;
+  IPAddress _resolvedIP;
+  DNSReplyCode _errorReplyCode = DNSReplyCode::NoError;
+  int _sock = -1;
 };

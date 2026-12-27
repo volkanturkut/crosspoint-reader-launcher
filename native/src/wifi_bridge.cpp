@@ -44,6 +44,12 @@ static jmethodID g_requestScan = nullptr;
 static jmethodID g_getScanState = nullptr;
 static jmethodID g_getScanList = nullptr;
 static jmethodID g_clearScan = nullptr;
+static jmethodID g_startHotspot = nullptr;
+static jmethodID g_stopHotspot = nullptr;
+static jmethodID g_hotspotSsid = nullptr;
+static jmethodID g_hotspotPass = nullptr;
+static jmethodID g_hotspotAddress = nullptr;
+static jmethodID g_setMulticast = nullptr;
 
 // Must run on a Java thread that can see the app's class loader: called from
 // JNI_OnLoad (which runs on the thread that loaded libcrosspoint.so). A plain
@@ -72,6 +78,12 @@ void initWifiBridgeJni(JNIEnv* env) {
   g_getScanState = env->GetStaticMethodID(g_wifiClass, "getScanState", "()I");
   g_getScanList = env->GetStaticMethodID(g_wifiClass, "getScanList", "()[Ljava/lang/String;");
   g_clearScan = env->GetStaticMethodID(g_wifiClass, "clearScan", "()V");
+  g_startHotspot = env->GetStaticMethodID(g_wifiClass, "startHotspot", "()Z");
+  g_stopHotspot = env->GetStaticMethodID(g_wifiClass, "stopHotspot", "()V");
+  g_hotspotSsid = env->GetStaticMethodID(g_wifiClass, "hotspotSsid", "()Ljava/lang/String;");
+  g_hotspotPass = env->GetStaticMethodID(g_wifiClass, "hotspotPassphrase", "()Ljava/lang/String;");
+  g_hotspotAddress = env->GetStaticMethodID(g_wifiClass, "hotspotAddress", "()Ljava/lang/String;");
+  g_setMulticast = env->GetStaticMethodID(g_wifiClass, "setMulticast", "(Z)V");
   if (env->ExceptionCheck()) {
     env->ExceptionClear();
     __android_log_print(ANDROID_LOG_WARN, "CrossPointWifi", "WifiBridge method lookup failed");
@@ -180,6 +192,31 @@ bool WiFiClass::disconnect(bool, bool) {
 IPAddress WiFiClass::localIP() {
   if (mode_ == WIFI_MODE_NULL) return IPAddress();
   return IPAddress(callString(g_getIp).c_str());
+}
+
+// ---------------------------------------------------------------- soft AP (Android local-only hotspot)
+
+bool WiFiClass::softAP(const char*, const char*, int, int, int, bool) {
+  mode_ = WIFI_MODE_AP;
+  bool ok = false;
+  withEnv([&](JNIEnv* env) { ok = env->CallStaticBooleanMethod(g_wifiClass, g_startHotspot) == JNI_TRUE; });
+  __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "CrossPointWifi", "softAP -> %s (ssid='%s')",
+                      ok ? "started" : "failed", softAPSSID().c_str());
+  return ok;
+}
+
+bool WiFiClass::softAPdisconnect(bool) {
+  withEnv([&](JNIEnv* env) { env->CallStaticVoidMethod(g_wifiClass, g_stopHotspot); });
+  if (mode_ == WIFI_MODE_AP) mode_ = WIFI_MODE_NULL;
+  return true;
+}
+
+IPAddress WiFiClass::softAPIP() { return IPAddress(callString(g_hotspotAddress).c_str()); }
+String WiFiClass::softAPSSID() { return String(callString(g_hotspotSsid)); }
+String WiFiClass::softAPPassword() { return String(callString(g_hotspotPass)); }
+
+void setWifiMulticast(bool on) {
+  withEnv([&](JNIEnv* env) { env->CallStaticVoidMethod(g_wifiClass, g_setMulticast, on ? JNI_TRUE : JNI_FALSE); });
 }
 
 int WiFiClass::RSSI() { return callInt(g_getRssi, 0); }

@@ -80,7 +80,157 @@ final class WifiBridge {
 
     private static final int REQ_PERMISSIONS = 2002;
 
+    // ---- mDNS: multicast lock (receiving queries needs it on Android)
+    private static WifiManager.MulticastLock multicastLock;
+
+    // ---- Local-only hotspot (used for the firmware's "Create Hotspot" AP mode)
+    private static WifiManager.LocalOnlyHotspotReservation hotspot;
+    private static volatile boolean hotspotDone = false;
+    private static volatile boolean hotspotOk = false;
+    private static volatile String hotspotSsid = "";
+    private static volatile String hotspotPass = "";
+    private static volatile String hotspotIp = "";
+    private static volatile String hotspotError = "";
+
     private WifiBridge() {}
+
+    /** Called from the native mDNS responder. */
+    static void setMulticast(boolean on) {
+        if (appCtx == null || wifiManager == null) return;
+        try {
+            if (on) {
+                if (multicastLock == null) {
+                    multicastLock = wifiManager.createMulticastLock("CrossPoint mDNS");
+                    multicastLock.setReferenceCounted(false);
+                }
+                if (!multicastLock.isHeld()) multicastLock.acquire();
+                Log.i(TAG, "multicast lock acquired");
+            } else if (multicastLock != null && multicastLock.isHeld()) {
+                multicastLock.release();
+                Log.i(TAG, "multicast lock released");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "multicast lock failed", e);
+        }
+    }
+
+    // ------------------------------------------------------------ hotspot (AP mode)
+
+    /**
+     * Starts an Android local-only hotspot on the firmware's behalf
+     * (WiFi.softAP). Android generates its own SSID/passphrase for this kind of
+     * hotspot; the firmware's AP screen shows what was actually created.
+     * Blocks (on the caller's native thread) until the hotspot is up or fails.
+     */
+    static boolean startHotspot() {
+        if (appCtx == null || wifiManager == null) return false;
+        stopHotspot();
+        if (!hasLocationPermission() || !hasWifiPermission()) {
+            requestPermissions();
+            hotspotError = "permissions";
+            return false;
+        }
+        hotspotDone = false;
+        hotspotOk = false;
+        hotspotSsid = "";
+        hotspotPass = "";
+        hotspotIp = "";
+        hotspotError = "";
+        final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        try {
+            wifiManager.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
+                @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation reservation) {
+                    hotspot = reservation;
+                    try {
+                        android.net.wifi.SoftApConfiguration cfg = reservation.getSoftApConfiguration();
+                        hotspotSsid = cfg.getSsid();
+                        String pass = cfg.getPassphrase();
+                        hotspotPass = pass == null ? "" : pass;
+                        if (cfg.getSecurityType() == android.net.wifi.SoftApConfiguration.SECURITY_TYPE_OPEN) {
+                            hotspotPass = "";
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "hotspot config unreadable", t);
+                    }
+                    hotspotIp = detectHotspotIp();
+                    hotspotOk = true;
+                    hotspotDone = true;
+                    Log.i(TAG, "hotspot started ssid='" + hotspotSsid + "' ip=" + hotspotIp + " secured="
+                            + !hotspotPass.isEmpty());
+                }
+                @Override public void onFailed(int reason) {
+                    hotspotError = "failed:" + reason;
+                    hotspotOk = false;
+                    hotspotDone = true;
+                    Log.w(TAG, "hotspot failed: " + reason);
+                }
+                @Override public void onStopped() {
+                    Log.i(TAG, "hotspot stopped");
+                    hotspot = null;
+                    hotspotDone = true;
+                }
+            }, handler);
+        } catch (Throwable e) {
+            hotspotError = e.toString();
+            Log.w(TAG, "startLocalOnlyHotspot failed: " + e);
+            return false;
+        }
+        // The firmware's softAP() call is synchronous; wait up to 20 s for the callback.
+        for (int i = 0; i < 200 && !hotspotDone; i++) {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        if (!hotspotOk) Log.w(TAG, "hotspot not started: " + hotspotError);
+        return hotspotOk;
+    }
+
+    static void stopHotspot() {
+        if (hotspot != null) {
+            try {
+                hotspot.close();
+            } catch (Exception e) {
+                Log.w(TAG, "hotspot close failed", e);
+            }
+            hotspot = null;
+        }
+        hotspotOk = false;
+        hotspotSsid = "";
+        hotspotPass = "";
+        hotspotIp = "";
+    }
+
+    static boolean hotspotActive() { return hotspot != null; }
+    static String hotspotSsid() { return hotspotSsid; }
+    static String hotspotPassphrase() { return hotspotPass; }
+    static String hotspotAddress() { return hotspotIp; }
+
+    /** Finds the hotspot interface's IPv4 (anything that is not the station Wi-Fi link). */
+    private static String detectHotspotIp() {
+        String fallback = "192.168.43.1";
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs = java.net.NetworkInterface.getNetworkInterfaces();
+            while (ifs != null && ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                String n = ni.getName();
+                if (n.equals("wlan0") || n.startsWith("rmnet") || n.startsWith("dummy") || n.startsWith("p2p")
+                        || n.startsWith("tun") || n.startsWith("ccmni") || n.startsWith("sit") || n.startsWith("ip6")
+                        || n.startsWith("v4-")) continue;
+                for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    if (ia.getAddress() instanceof Inet4Address) {
+                        Log.i(TAG, "hotspot interface " + n + " ip " + ia.getAddress().getHostAddress());
+                        return ia.getAddress().getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "hotspot ip detection failed", e);
+        }
+        return fallback;
+    }
 
     static void init(Context context) {
         appCtx = context.getApplicationContext();

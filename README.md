@@ -21,7 +21,9 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
 | `lib/hal/HalStorage` | `native/hal/HalStorage.*`: POSIX files; firmware paths (`/books`, `/.crosspoint`, `/fonts`) map onto the app's external files dir. SdFat open-flag semantics preserved (update streams readable while written). |
 | `lib/hal/HalGPIO` | `native/hal/HalGPIO.*`: firmware built with `FREEINK_CAP_TOUCH=1`; Android MotionEvents become the firmware's touch events (tap / swipe / long press, 800x480 native frame) and keys become the X4's physical buttons. |
 | `HalClock`, `HalPowerManager`, `HalSystem`, `HalFrontlight`, `HalTiltSensor`, `HalMemory` | `native/hal/*`: phone clock, real battery percentage (Java `BatteryManager` → JNI), no front light / IMU / deep sleep. |
-| Arduino `WiFi` / `Network` | `native/shim/WiFi.h` + `native/src/wifi_bridge.cpp` → `app/.../WifiBridge.java`: real phone Wi-Fi state, network scan, join via the system `WifiNetworkSpecifier` prompt, DNS via `getaddrinfo`. No softAP. |
+| Arduino `WiFi` / `Network` | `native/shim/WiFi.h` + `native/src/wifi_bridge.cpp` → `app/.../WifiBridge.java`: real phone Wi-Fi state (system default network callback), network scan, join via the system `WifiNetworkSpecifier` prompt, DNS via `getaddrinfo`. `softAP()` starts Android's **local-only hotspot** (`WifiManager.startLocalOnlyHotspot`); the system picks the SSID/passphrase, which `softAPSSID()/softAPPassword()` report back to the firmware UI. |
+| `ESPmDNS.h` (Arduino mDNS responder) | `native/src/mdns_responder.cpp`: a small RFC 6762 responder on 224.0.0.251:5353 (with `WifiManager.MulticastLock`) answering A / PTR / SRV / TXT for `<host>.local`, `_http._tcp` (port = the bound HTTP port) and `_services._dns-sd`. |
+| `DNSServer.h` (captive portal DNS) | `native/src/dns_server.cpp`: UDP responder for the AP mode. Android apps cannot bind port 53, so it reports failure and the captive portal does not run; the hotspot IP/URL on screen still works. |
 | Arduino `WebServer` (3.x API) / `NetworkClient` | `native/src/webserver_impl.cpp` + `wifi_client.cpp`: a real HTTP/1.1 server on POSIX sockets (GET/POST/PUT/DELETE/WebDAV methods, multipart upload, raw bodies, chunked replies, middlewares, `RequestHandler`s). Port 80 is not bindable by Android apps, so the server falls back to 8080 and the File Transfer screen shows `http://<ip>:8080/`. |
 | `WebSocketsServer` (links2004 API) | `native/src/websocket_server.cpp`: RFC 6455 server on POSIX sockets (handshake, masked frames, fragmentation, ping/pong, close, TEXT/BIN/CONNECTED/DISCONNECTED events) for the firmware's fast binary upload path (`START:` → `READY` → BIN frames → `PROGRESS:`/`DONE`). Port 81 falls back to 8081, matching the web UI's `HTTP_PORT + 1`. |
 | `freeink::SecureClient` (SecureNet, upstream) | `native/src/secure_client_android.cpp` + `app/.../TlsBridge.java`: TLS via Android's `javax.net.ssl` `SSLSocket` (TLS 1.3/1.2, `setInsecure()` or a PEM root via `setCACert()`, short poll reads for the firmware's non-blocking loops). `SecureHttpClient`, `HttpDownloader`, `OtaUpdater`, the OPDS browser and KOReader sync run unchanged on top of it. |
@@ -49,8 +51,10 @@ untouched `a61c79d`):
 * `lib/Epub/Epub/css/CssParser.cpp` — Android `std::from_chars` floating-point fallback.
 * `src/network/CrossPointWebServer.h/.cpp` — `getPort()`, recording the actually bound HTTP port, and
   keeping `wsPort` in step with the WebSocket port actually bound (8081 fallback).
-* `src/activities/network/CrossPointWebServerActivity.cpp` — show the bound port in the File
-  Transfer URL/QR when it is not 80 (Android cannot bind port 80).
+* `src/activities/network/CrossPointWebServerActivity.h/.cpp` — show the bound port in the File
+  Transfer URL/QR when it is not 80 (Android cannot bind port 80), and in AP mode show the SSID /
+  passphrase the host's hotspot actually created (`WiFi.softAPSSID()/softAPPassword()`, only
+  `#if CROSSPOINT_ANDROID`).
 * Generated at build time, not committed: `lib/I18n/I18n*.h|cpp` (`scripts/gen_i18n.py`) and
   `src/network/html/**.generated.h` (`scripts/build_html.py`) — the same hooks PlatformIO runs.
 
@@ -96,8 +100,17 @@ headers (`scripts/build_html.py`) during configure.
 * Reading: swipe (or volume keys) to turn pages, centre tap opens the firmware reader toolbar
   (page slider, Contents, Text, More). Settings and progress persist in `.crosspoint/`.
 * File Transfer: Home → File Transfer → Join Network → pick the network the phone is already on →
-  the screen shows `http://<phone-ip>:8080/` and a QR code for the firmware web UI. Wi-Fi scan
-  needs the runtime location / nearby-devices permission (requested on first scan).
+  the screen shows `http://<phone-ip>:8080/` and a QR code for the firmware web UI; the firmware
+  also advertises `crosspoint.local` and `_http._tcp` over mDNS. Wi-Fi scan needs the runtime
+  location / nearby-devices permission (requested on first scan).
+  * *Create Hotspot* starts Android's local-only hotspot: the screen shows the system-generated
+    `AndroidShare_xxxx` network name, its Wi-Fi QR code (with passphrase when secured) and the URL
+    (`http://<hotspot-ip>:8080/`, also `http://crosspoint.local:8080/`). Android only allows a
+    local-only hotspot while the phone is **not** connected to Wi-Fi, so turn Wi-Fi off first (the
+    launcher's status bar/Wi-Fi screen is not needed for this — use the system quick setting, then
+    return to CrossPoint).
+  * The firmware's hot-spot file transfers, WebDAV, settings API and the WebSocket fast upload work
+    in both modes.
 
 ## Diagnostics
 
@@ -106,9 +119,13 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
 
 ## Known gaps
 
-* No access-point (softAP/AP mode) file transfer / captive portal and no mDNS (`crosspoint.local`);
-  use the STA URL. Outbound TLS is the phone's own (system trust store, or `setInsecure()` as the
-  firmware does for these fetches).
+* AP mode uses Android's local-only hotspot (system-chosen SSID/passphrase, shown on the firmware
+  screen) and requires Wi-Fi to be off. The captive-portal DNS responder cannot bind port 53 on
+  Android, so connecting clients do not get an automatic "sign in" prompt — open the shown URL.
+* mDNS advertises `<hostname>.local` and `_http._tcp`; the `.local` name is only recognised by
+  devices that resolve mDNS (most desktops/phones do; some Windows setups need Bonjour/mDNS enabled
+  on the active adapter). Outbound TLS is the phone's own (system trust store, or `setInsecure()`
+  as the firmware does for these fetches).
 * No ESP OTA partitions / LCP DRM; DRM-protected EPUBs are not readable. The OTA screen checks
   GitHub for a release (works) but cannot install an ESP firmware image on a phone.
 * Calibre wireless needs mDNS + a TCP server on port 54982 (discovery uses mDNS, so it cannot be

@@ -186,6 +186,8 @@ add_library(crosspoint SHARED
   src/secure_client_android.cpp
   src/webserver_impl.cpp
   src/websocket_server.cpp
+  src/mdns_responder.cpp
+  src/dns_server.cpp
   src/ota_stub.cpp
   hal/HalDisplay.cpp
   hal/HalStorage.cpp

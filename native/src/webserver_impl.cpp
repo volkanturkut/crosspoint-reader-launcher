@@ -1,6 +1,7 @@
 // Android implementation of the Arduino-ESP32 3.x WebServer API on POSIX
 // sockets. This is the HTTP server behind the CrossPoint firmware's
 // file-transfer web UI, WebDAV, settings API, font upload and plugin endpoints.
+#include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WiFiClient.h>
 
@@ -379,6 +380,8 @@ void WebServer::begin(uint16_t port) {
   _impl->listenFd = fd;
   if (fd < 0) WSLOGW("web server failed to start");
   else WSLOG("web server listening on port %u", static_cast<unsigned>(_impl->port));
+  // Let the mDNS responder advertise the port actually bound (8080 on Android).
+  MDNSResponder::setHttpPort(fd >= 0 ? _impl->port : 0);
 }
 
 uint16_t WebServer::port() const { return _impl ? _impl->port : 0; }
@@ -387,6 +390,7 @@ void WebServer::close() {
   if (_impl && _impl->listenFd >= 0) {
     ::close(_impl->listenFd);
     _impl->listenFd = -1;
+    MDNSResponder::setHttpPort(0);
   }
   _currentClient.stop();
   _currentStatus = HC_NONE;

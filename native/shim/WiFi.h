@@ -160,10 +160,16 @@ class WiFiClass {
   bool begin(const char* ssid, const char* passphrase = nullptr, int32_t channel = 0, const uint8_t* bssid = nullptr,
              bool connect = true, int32_t scanMethod = 0);
   bool disconnect(bool wifioff = false, bool eraseap = false);
-  bool softAP(const char*, const char* = nullptr, int = 1, int = 0, int = 4, bool = false) { return false; }
-  bool softAPdisconnect(bool = false) { return true; }
+  // Access point: Android's local-only hotspot. The system picks its own SSID
+  // and passphrase, so softAPSSID()/softAPPassword() report what was actually
+  // created (the firmware's AP screen shows these instead of its fixed name).
+  bool softAP(const char* ssid = nullptr, const char* passphrase = nullptr, int channel = 1, int ssid_hidden = 0,
+              int max_connection = 4, bool ftm_responder = false);
+  bool softAPdisconnect(bool wifioff = false);
   IPAddress localIP();
-  IPAddress softAPIP() { return IPAddress(); }
+  IPAddress softAPIP();
+  String softAPSSID();
+  String softAPPassword();
   int RSSI();
   int RSSI(uint8_t i);
   String SSID();
