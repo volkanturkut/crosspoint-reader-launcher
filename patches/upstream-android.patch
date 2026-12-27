@@ -1,0 +1,142 @@
+diff --git a/lib/Epub/Epub/css/CssParser.cpp b/lib/Epub/Epub/css/CssParser.cpp
+index 3b283f0..c6625b1 100644
+--- a/lib/Epub/Epub/css/CssParser.cpp
++++ b/lib/Epub/Epub/css/CssParser.cpp
+@@ -7,10 +7,13 @@
+ #include <algorithm>
+ #include <array>
+ #include <cctype>
++#include <cerrno>
+ #include <charconv>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <string_view>
++#include <type_traits>
+ 
+ namespace {
+ 
+@@ -273,8 +276,28 @@ bool tryParseNumber(std::string_view s, T& out) {
+   const char* begin = s.data();
+   const char* end = s.data() + s.size();
+   if (begin < end && *begin == '+') ++begin;
++#if defined(__ANDROID__)
++  // Android's libc++ ships integral std::from_chars only; parse floating-point
++  // CSS values with strtod/strtof and the same strict suffix rules.
++  if constexpr (std::is_floating_point<T>::value) {
++    if (begin == end || std::isspace(static_cast<unsigned char>(*begin))) return false;
++    const std::string tmp(begin, end);
++    char* parsedEnd = nullptr;
++    errno = 0;
++    double value;
++    if constexpr (std::is_same<T, float>::value)
++      value = std::strtof(tmp.c_str(), &parsedEnd);
++    else
++      value = std::strtod(tmp.c_str(), &parsedEnd);
++    if (errno != 0 || parsedEnd != tmp.c_str() + tmp.size()) return false;
++    out = static_cast<T>(value);
++    return true;
++  } else
++#endif
++  {
+   const auto r = std::from_chars(begin, end, out);
+   return r.ec == std::errc{} && r.ptr == end;
++  }
+ }
+ 
+ // Collect up to 4 whitespace-separated tokens for a CSS edge-value shorthand
+diff --git a/src/activities/network/CrossPointWebServerActivity.cpp b/src/activities/network/CrossPointWebServerActivity.cpp
+index 2478767..7321ae0 100644
+--- a/src/activities/network/CrossPointWebServerActivity.cpp
++++ b/src/activities/network/CrossPointWebServerActivity.cpp
+@@ -505,8 +505,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+                       EpdFontFamily::BOLD);
+     startY += height10 + metrics.verticalSpacing * 2;
+ 
+-    std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local/";
+-    std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + "/";
++    // Non-default port when the server could not bind 80 (Android apps cannot
++    // bind privileged ports); empty on devices where the server runs on 80.
++    const std::string urlPort =
++        (webServer && webServer->getPort() != 80) ? (":" + std::to_string(webServer->getPort())) : std::string();
++    std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local" + urlPort + "/";
++    std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + urlPort + "/";
+ 
+     // Show QR code for URL
+     const Rect qrBoundsUrl(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+@@ -527,8 +531,10 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+     renderer.drawCenteredText(UI_10_FONT_ID, startY, tr(STR_SCAN_QR_HINT), true, EpdFontFamily::BOLD);
+     startY += height10 + metrics.verticalSpacing * 2;
+ 
+-    // Show QR code for URL
+-    std::string webInfo = "http://" + connectedIP + "/";
++    // Show QR code for URL (with the actual port when it is not 80)
++    const std::string urlPort =
++        (webServer && webServer->getPort() != 80) ? (":" + std::to_string(webServer->getPort())) : std::string();
++    std::string webInfo = "http://" + connectedIP + urlPort + "/";
+     const Rect qrBounds((pageWidth - QR_CODE_WIDTH) / 2, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+     QrUtils::drawQrCode(renderer, qrBounds, webInfo);
+     startY += QR_CODE_HEIGHT + metrics.verticalSpacing * 2;
+@@ -537,9 +543,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+     renderer.drawCenteredText(UI_10_FONT_ID, startY, webInfo.c_str(), true);
+     startY += height10 + 5;
+ 
+-    // Also show hostname URL
+-    std::string hostnameUrl = std::string(tr(STR_OR_HTTP_PREFIX)) + AP_HOSTNAME + ".local/";
+-    renderer.drawCenteredText(SMALL_FONT_ID, startY, hostnameUrl.c_str(), true);
++    // Also show hostname URL (only meaningful when the server runs on the
++    // default port 80, which the mDNS advertisement uses)
++    if (urlPort.empty()) {
++      std::string hostnameUrl = std::string(tr(STR_OR_HTTP_PREFIX)) + AP_HOSTNAME + ".local/";
++      renderer.drawCenteredText(SMALL_FONT_ID, startY, hostnameUrl.c_str(), true);
++    }
+   }
+ 
+   const auto labels = mappedInput.mapLabels(tr(STR_EXIT), "", "", "");
+diff --git a/src/network/CrossPointWebServer.cpp b/src/network/CrossPointWebServer.cpp
+index 78be1e3..0d50564 100644
+--- a/src/network/CrossPointWebServer.cpp
++++ b/src/network/CrossPointWebServer.cpp
+@@ -394,6 +394,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
+   LOG_DBG("WEB", "WebDAV handler initialized");
+ 
+   server->begin();
++  // Record the bound port: on hosts where port 80 is unavailable (Android apps
++  // cannot bind privileged ports) the server falls back to another port.
++  if (server->port() != 0) port = server->port();
+ 
+   // Start WebSocket server for fast binary uploads
+   LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
+@@ -401,6 +404,10 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
+   std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
+   wsInstance = const_cast<CrossPointWebServer*>(this);
+   wsServer->begin();
++  // On hosts where the privileged port 81 is unavailable (Android apps cannot
++  // bind ports < 1024) the WebSocket server falls back to 8081; the web UI
++  // derives its WebSocket port as HTTP port + 1, so keep the two in step.
++  if (wsServer->port() != 0) wsPort = wsServer->port();
+   wsServer->onEvent(wsEventCallback);
+   LOG_DBG("WEB", "WebSocket server started");
+ 
+@@ -442,6 +449,7 @@ void CrossPointWebServer::resumeTransferServices() {
+       wsServer.reset(ws);
+       std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
+       wsServer->begin();
++      if (wsServer->port() != 0) wsPort = wsServer->port();
+       wsServer->onEvent(wsEventCallback);
+     } else {
+       LOG_ERR("WEB", "OOM: WebSocket server restart");
+diff --git a/src/network/CrossPointWebServer.h b/src/network/CrossPointWebServer.h
+index 420b312..0fe9bd0 100644
+--- a/src/network/CrossPointWebServer.h
++++ b/src/network/CrossPointWebServer.h
+@@ -66,6 +66,9 @@ class CrossPointWebServer {
+ 
+   // Check if server is running
+   bool isRunning() const { return running; }
++  // Port the HTTP server actually listens on (the requested 80 may be
++  // unavailable on hosts that restrict privileged ports, e.g. Android).
++  uint16_t getPort() const { return port; }
+ 
+   WsUploadStatus getWsUploadStatus() const;
+ 

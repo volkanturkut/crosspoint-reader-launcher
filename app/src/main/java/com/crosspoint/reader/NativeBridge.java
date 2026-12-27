@@ -1,0 +1,136 @@
+package com.crosspoint.reader;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.util.Log;
+import android.view.KeyEvent;
+
+/** JNI bridge to libcrosspoint.so (the CrossPoint firmware compiled for Android). */
+final class NativeBridge {
+    private static final String TAG = "CrossPointNative";
+
+    static final int FRAME_W = 480;
+    static final int FRAME_H = 800;
+
+    // Key ids shared with native/src/app.cpp.
+    static final int KEY_HOME = 0;
+    static final int KEY_BACK = 1;
+    static final int KEY_CONFIRM = 2;
+    static final int KEY_LEFT = 3;
+    static final int KEY_RIGHT = 4;
+    static final int KEY_UP = 5;
+    static final int KEY_DOWN = 6;
+    static final int KEY_POWER = 7;
+    static final int KEY_PAGE_PREV = 8;
+    static final int KEY_PAGE_NEXT = 9;
+
+    // Touch actions shared with native/hal/HalGPIO.h.
+    static final int TOUCH_DOWN = 0;
+    static final int TOUCH_MOVE = 1;
+    static final int TOUCH_UP = 2;
+    static final int TOUCH_CANCEL = 3;
+
+    private static volatile boolean loaded;
+    private static volatile boolean started;
+
+    private NativeBridge() {}
+
+    static synchronized void start(Activity activity) {
+        if (!loaded) {
+            try {
+                System.loadLibrary("crosspoint");
+                loaded = true;
+            } catch (Throwable t) {
+                Log.e(TAG, "native library unavailable: " + t);
+                return;
+            }
+        }
+        if (!started) {
+            // Storage root: the app-specific external files dir when available, so
+            // books can be copied with adb/USB without root; internal files otherwise.
+            java.io.File base = activity.getExternalFilesDir(null);
+            if (base == null) base = activity.getFilesDir();
+            started = nativeStart(base.getAbsolutePath(), activity.getCacheDir().getAbsolutePath());
+            Log.i(TAG, "nativeStart -> " + started + " root=" + base.getAbsolutePath());
+        }
+    }
+
+    static boolean isRunning() {
+        return started;
+    }
+
+    static void setForeground(boolean foreground) {
+        if (started) nativeSetForeground(foreground);
+    }
+
+    static void postKey(int key, boolean down) {
+        if (started) nativePostKey(key, down);
+    }
+
+    static boolean copyFrame(Bitmap bitmap) {
+        return started && nativeCopyFrame(bitmap);
+    }
+
+    /** A touch event at normalised portrait-frame coordinates (0..1). */
+    static void postTouch(int action, float nx, float ny) {
+        if (started) nativeTouch(action, nx, ny);
+    }
+
+    /** Ask the firmware to rescan the books folder (after an import). */
+    static void rescan() {
+        if (started) nativeRescan();
+    }
+
+    /** Battery percentage (0..100) shown in the firmware's status bar. */
+    static void setBattery(int percent) {
+        if (started) nativeSetBattery(percent);
+    }
+
+    /** Translates an Android key event into a firmware key; true when consumed. */
+    static boolean onKeyEvent(int keyCode, boolean down, KeyEvent event) {
+        if (!started) return false;
+        switch (keyCode) {
+            // The X4's Up/Down buttons are both its menu navigation keys and its
+            // previous/next page keys, so the volume rocker maps to them.
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_PAGE_UP:
+                postKey(KEY_UP, down);
+                return true;
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+                postKey(KEY_DOWN, down);
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                postKey(KEY_BACK, down);
+                return true;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_BUTTON_A:
+                postKey(KEY_CONFIRM, down);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_BUTTON_B:
+                postKey(KEY_DOWN, down);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                postKey(KEY_UP, down);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                postKey(KEY_LEFT, down);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                postKey(KEY_RIGHT, down);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static native boolean nativeStart(String filesDir, String cacheDir);
+    private static native void nativeSetForeground(boolean foreground);
+    private static native void nativePostKey(int key, boolean down);
+    private static native boolean nativeCopyFrame(Bitmap bitmap);
+    private static native void nativeTouch(int action, float nx, float ny);
+    private static native void nativeRescan();
+    private static native void nativeSetBattery(int percent);
+}

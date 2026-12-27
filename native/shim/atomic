@@ -1,0 +1,77 @@
+// The Android NDK's libc++ does not ship std::atomic_ref (no libatomic on
+// Android). One firmware activity uses it for a shared page counter; provide a
+// minimal, lock-free implementation on top of the compiler's __atomic builtins
+// so upstream code compiles unchanged.
+#pragma once
+
+#include_next <atomic>
+
+#ifndef __cpp_lib_atomic_ref
+#define __cpp_lib_atomic_ref 201911L
+
+namespace std {
+
+template <class T>
+class atomic_ref {
+  static_assert(is_trivially_copyable<T>::value, "atomic_ref<T> requires a trivially copyable T");
+
+ public:
+  using value_type = T;
+
+  explicit atomic_ref(T& obj) noexcept : ptr_(&obj) {}
+  atomic_ref(const atomic_ref&) = delete;
+  atomic_ref& operator=(const atomic_ref&) = delete;
+
+  static constexpr bool is_always_lock_free = true;
+  bool is_lock_free() const noexcept { return true; }
+
+  T load(memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_load_n(ptr_, __ATOMIC_SEQ_CST);
+  }
+  void store(T desired, memory_order = memory_order_seq_cst) const noexcept {
+    __atomic_store_n(ptr_, desired, __ATOMIC_SEQ_CST);
+  }
+  T exchange(T desired, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_exchange_n(ptr_, desired, __ATOMIC_SEQ_CST);
+  }
+  bool compare_exchange_strong(T& expected, T desired, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_compare_exchange_n(ptr_, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+  }
+  bool compare_exchange_weak(T& expected, T desired, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_compare_exchange_n(ptr_, &expected, desired, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+  }
+
+  T fetch_add(T arg, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_fetch_add(ptr_, arg, __ATOMIC_SEQ_CST);
+  }
+  T fetch_sub(T arg, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_fetch_sub(ptr_, arg, __ATOMIC_SEQ_CST);
+  }
+  T fetch_and(T arg, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_fetch_and(ptr_, arg, __ATOMIC_SEQ_CST);
+  }
+  T fetch_or(T arg, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_fetch_or(ptr_, arg, __ATOMIC_SEQ_CST);
+  }
+  T fetch_xor(T arg, memory_order = memory_order_seq_cst) const noexcept {
+    return __atomic_fetch_xor(ptr_, arg, __ATOMIC_SEQ_CST);
+  }
+
+  operator T() const noexcept { return load(); }
+  T operator=(T desired) const noexcept {
+    store(desired);
+    return desired;
+  }
+  T operator++() const noexcept { return fetch_add(1) + 1; }
+  T operator++(int) const noexcept { return fetch_add(1); }
+  T operator--() const noexcept { return fetch_sub(1) - 1; }
+  T operator--(int) const noexcept { return fetch_sub(1); }
+  T operator+=(T arg) const noexcept { return fetch_add(arg) + arg; }
+  T operator-=(T arg) const noexcept { return fetch_sub(arg) - arg; }
+
+ private:
+  T* ptr_;
+};
+
+}  // namespace std
+#endif  // __cpp_lib_atomic_ref

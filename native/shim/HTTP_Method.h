@@ -1,0 +1,25 @@
+// HTTP method enum compatible with the Arduino-ESP32 WebServer/WebDAV usage.
+#pragma once
+
+typedef enum {
+  HTTP_GET = 0,
+  HTTP_HEAD,
+  HTTP_POST,
+  HTTP_PUT,
+  HTTP_PATCH,
+  HTTP_DELETE,
+  HTTP_OPTIONS,
+  HTTP_PROPFIND,
+  HTTP_PROPPATCH,
+  HTTP_MKCOL,
+  HTTP_COPY,
+  HTTP_MOVE,
+  HTTP_LOCK,
+  HTTP_UNLOCK,
+  HTTP_TRACE,
+  HTTP_CONNECT,
+  HTTP_NOTIFY,
+  HTTP_SUBSCRIBE,
+  HTTP_UNSUBSCRIBE,
+  HTTP_ANY = 255,
+} HTTPMethod;

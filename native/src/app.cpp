@@ -1,0 +1,522 @@
+// CrossPoint Reader for Android: host entry point.
+//
+// The Android activity (MainActivity / NativeBridge) calls into this file. It
+// boots the *upstream firmware* itself: the same ActivityManager, HomeActivity,
+// LibraryListActivity, FileBrowserActivity, EpubReaderActivity, settings
+// screens, themes and components that run on the ESP32 devices. Everything on
+// screen is rendered by CrossPoint's GfxRenderer into the 800x480 framebuffer
+// exposed by HalDisplay; the Java side displays it rotated and scaled.
+//
+// This file only replaces upstream src/main.cpp (the ESP32 setup()/loop()),
+// supplying the Arduino-style globals the firmware expects (renderer,
+// mappedInputManager, activityManager, sdFontSystem, ...), the silent-restart
+// hooks (a no-op on Android: there is no RTC-surviving reboot) and the JNI
+// bridge for keys, touch and frames.
+#include <Activity.h>
+#include <ActivityManager.h>
+#include <BlePageTurner.h>
+#include <CrossPointSettings.h>
+#include <CrossPointState.h>
+#include <EpdFont.h>
+#include <EpdFontFamily.h>
+#include <FontCacheManager.h>
+#include <FontDecompressor.h>
+#include <GfxRenderer.h>
+#include <HalClock.h>
+#include <HalDisplay.h>
+#include <HalFrontlight.h>
+#include <HalGPIO.h>
+#include <HalPowerManager.h>
+#include <HalStorage.h>
+#include <HalSystem.h>
+#include <HalTiltSensor.h>
+#include <I18n.h>
+#include <KOReaderCredentialStore.h>
+#include <LcpPassphraseStore.h>
+#include <Logging.h>
+#include <MappedInputManager.h>
+#include <OpdsServerStore.h>
+#include <OpdsTokenStore.h>
+#include <RecentBooksStore.h>
+#include <SdCardFontSystem.h>
+#include <SilentRestart.h>
+#include <TrustedTime.h>
+#include <WiFi.h>
+#include <WifiCredentialStore.h>
+#include "components/UITheme.h"
+#include "fontIds.h"
+#include "util/ButtonNavigator.h"
+#include "util/PluginEvents.h"
+#include "util/RemoteButtonInput.h"
+#include "util/Timezones.h"
+
+#include <builtinFonts/all.h>
+
+#include <android/bitmap.h>
+#include <android/log.h>
+#include <jni.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+// ---------------------------------------------------------------- firmware globals
+// (normally defined in upstream src/main.cpp)
+GfxRenderer renderer(display);
+MappedInputManager mappedInputManager(gpio, renderer);
+ActivityManager activityManager(renderer, mappedInputManager);
+FontDecompressor fontDecompressor;
+SdCardFontSystem sdFontSystem;
+FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts(), renderer.getTtfFonts());
+
+// Built-in fonts, created exactly as upstream main.cpp does.
+EpdFont notosans12RegularFont(&notosans_12_regular);
+EpdFont notosans12BoldFont(&notosans_12_bold);
+EpdFont notosans12ItalicFont(&notosans_12_italic);
+EpdFont notosans12BoldItalicFont(&notosans_12_bolditalic);
+EpdFontFamily notosans12FontFamily(12, &notosans12RegularFont, &notosans12BoldFont, &notosans12ItalicFont,
+                                   &notosans12BoldItalicFont);
+EpdFont notosans14RegularFont(&notosans_14_regular);
+EpdFont notosans14BoldFont(&notosans_14_bold);
+EpdFont notosans14ItalicFont(&notosans_14_italic);
+EpdFont notosans14BoldItalicFont(&notosans_14_bolditalic);
+EpdFontFamily notosans14FontFamily(14, &notosans14RegularFont, &notosans14BoldFont, &notosans14ItalicFont,
+                                   &notosans14BoldItalicFont);
+EpdFont notosans16RegularFont(&notosans_16_regular);
+EpdFont notosans16BoldFont(&notosans_16_bold);
+EpdFont notosans16ItalicFont(&notosans_16_italic);
+EpdFont notosans16BoldItalicFont(&notosans_16_bolditalic);
+EpdFontFamily notosans16FontFamily(16, &notosans16RegularFont, &notosans16BoldFont, &notosans16ItalicFont,
+                                   &notosans16BoldItalicFont);
+EpdFont notosans18RegularFont(&notosans_18_regular);
+EpdFont notosans18BoldFont(&notosans_18_bold);
+EpdFont notosans18ItalicFont(&notosans_18_italic);
+EpdFont notosans18BoldItalicFont(&notosans_18_bolditalic);
+EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFont, &notosans18ItalicFont,
+                                   &notosans18BoldItalicFont);
+
+EpdFont smallFont(&ubuntu_8_regular);
+EpdFontFamily smallFontFamily(8, &smallFont);
+EpdFont ui10RegularFont(&ubuntu_10_regular);
+EpdFont ui10BoldFont(&ubuntu_10_bold);
+EpdFontFamily ui10FontFamily(10, &ui10RegularFont, &ui10BoldFont);
+EpdFont ui12RegularFont(&ubuntu_12_regular);
+EpdFont ui12BoldFont(&ubuntu_12_bold);
+EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
+
+// ---------------------------------------------------------------- upstream hooks
+// Upstream activities call these helpers from src/main.cpp. On Android there
+// is no ESP.restart() that preserves RTC memory, so a "silent restart" simply
+// returns to Home.
+
+void silentRestart() { activityManager.goHome(); }
+void silentRestartToReader() { activityManager.goHome(); }
+void silentRestartToSettings() { activityManager.goHome(HomeMenuItem::SETTINGS_MENU); }
+void silentRestartToJoinNetwork() {}
+void restartToHomeAfterStorageHandoff() { activityManager.goHome(); }
+
+// ---------------------------------------------------------------- Bluetooth page turner host
+// The Android build compiles the no-radio backend (NoRadio.cpp): the module is
+// inert, but the firmware still calls begin()/tick() each pass.
+namespace {
+namespace pt {
+bleturner::Heap heap() {
+  const auto h = HalMemory::getInternalHeap();
+  return {h.freeBytes, h.largestBlockBytes};
+}
+bool releaseCaches() { return false; }
+bool deliver(bleturner::Action action) {
+  switch (action) {
+    case bleturner::Action::NextPage: return activityManager.remoteTurn(true, false);
+    case bleturner::Action::PrevPage: return activityManager.remoteTurn(false, false);
+    case bleturner::Action::NextChapter: return activityManager.remoteTurn(true, true);
+    case bleturner::Action::PrevChapter: return activityManager.remoteTurn(false, true);
+    case bleturner::Action::Confirm: return activityManager.remoteClick(RemoteButton::Confirm);
+    case bleturner::Action::Back: return activityManager.remoteClick(RemoteButton::Back);
+    case bleturner::Action::ReaderMenu: return activityManager.remoteShortcut(true);
+    case bleturner::Action::SaveQuote: return activityManager.remoteShortcut(false);
+    default: return false;
+  }
+}
+bool yieldForRadio() { return true; }
+bool fileTransferActive() { return false; }
+void restartIntoBook() {}
+void holdFullSpeed(bool) {}
+void log(bool error, const char* format, va_list args) {
+  char line[200];
+  std::vsnprintf(line, sizeof(line), format, args);
+  __android_log_print(error ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "CrossPointBLE", "%s", line);
+}
+const bleturner::Host host{heap, releaseCaches, deliver, yieldForRadio, fileTransferActive,
+                           restartIntoBook, holdFullSpeed, log, nullptr};
+}  // namespace pt
+}  // namespace
+
+// ---------------------------------------------------------------- host state
+void setFreeRtosTrace(bool on);
+// hal/HalPowerManager.cpp: battery percentage reported by the Android host.
+void setAndroidBatteryPercent(int percent);
+// src/wifi_bridge.cpp: JavaVM and JNI hooks for WifiBridge.java.
+void setWifiBridgeVm(JavaVM* vm);
+void initWifiBridgeJni(JNIEnv* env);
+// src/secure_client_android.cpp: JavaVM and JNI hooks for TlsBridge.java.
+void setTlsBridgeVm(JavaVM* vm);
+void initTlsBridgeJni(JNIEnv* env);
+
+namespace {
+
+std::atomic<bool> g_running{false};
+std::atomic<bool> g_homeRequested{false};
+std::thread appThread;
+std::string g_root;
+
+struct PendingKey {
+  uint8_t key;  // NativeBridge key ids
+  bool down;
+};
+std::mutex g_inputMutex;
+std::deque<PendingKey> g_keys;
+
+// NativeBridge key ids (keep in sync with NativeBridge.java)
+enum AndroidKey : uint8_t {
+  AKEY_HOME = 0,
+  AKEY_BACK = 1,
+  AKEY_CONFIRM = 2,
+  AKEY_LEFT = 3,
+  AKEY_RIGHT = 4,
+  AKEY_UP = 5,
+  AKEY_DOWN = 6,
+  AKEY_POWER = 7,
+  AKEY_PAGE_PREV = 8,
+  AKEY_PAGE_NEXT = 9,
+};
+
+// ---------------------------------------------------------------- JNI frame push
+JavaVM* g_vm = nullptr;
+jclass g_activityClass = nullptr;
+jmethodID g_postFrameReady = nullptr;
+
+void callStaticVoid(jmethodID mid) {
+  if (!g_vm || !g_activityClass || !mid) return;
+  JNIEnv* env = nullptr;
+  bool detach = false;
+  if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+    if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+    detach = true;
+  }
+  env->CallStaticVoidMethod(g_activityClass, mid);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (detach) g_vm->DetachCurrentThread();
+}
+
+void notifyHostFrameReady() { callStaticVoid(g_postFrameReady); }
+
+// ---------------------------------------------------------------- firmware setup / loop
+void setupDisplayAndFonts(bool seamless) {
+  display.begin(seamless);
+  renderer.begin();
+  activityManager.begin();
+  if (!fontDecompressor.init()) LOG_ERR("MAIN", "Font decompressor init failed");
+  fontCacheManager.setFontDecompressor(&fontDecompressor);
+  renderer.setFontCacheManager(&fontCacheManager);
+  renderer.insertFont(NOTOSANS_12_FONT_ID, notosans12FontFamily);
+  renderer.insertFont(NOTOSANS_14_FONT_ID, notosans14FontFamily);
+  renderer.insertFont(NOTOSANS_16_FONT_ID, notosans16FontFamily);
+  renderer.insertFont(NOTOSANS_18_FONT_ID, notosans18FontFamily);
+  renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
+  renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
+  renderer.insertFont(SMALL_FONT_ID, smallFontFamily);
+  sdFontSystem.begin(renderer, smallFontFamily, ui10FontFamily, ui12FontFamily);
+  LOG_DBG("MAIN", "Fonts setup");
+}
+
+// Boot sequence mirroring upstream setup() for the parts that apply on Android.
+void firmwareSetup() {
+  Serial.begin(115200);
+  HalSystem::begin();
+  gpio.begin();
+  powerManager.begin();
+  halTiltSensor.begin();
+  halClock.begin();
+
+  if (!Storage.begin()) {
+    LOG_ERR("MAIN", "storage initialization failed");
+    return;
+  }
+  APP_STATE.loadFromFile();
+  // Touch build default (upstream main.cpp does the same): the reader menu
+  // starts as the toolbar overlay; a saved user choice still wins below.
+  if (gpio.hasTouch()) {
+    SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
+  }
+  SETTINGS.loadFromFile();
+  timezones::applyToClock();
+  RECENT_BOOKS.loadFromFile();
+  I18N.setLanguage(static_cast<Language>(SETTINGS.language));
+  KOREADER_STORE.loadFromFile();
+  OPDS_STORE.loadFromFile();
+  OPDS_TOKENS.loadFromFile();
+  LCP_PASSPHRASES.loadFromFile();
+  UITheme::getInstance().reload();
+  ButtonNavigator::setMappedInputManager(mappedInputManager);
+  pluginevents::refreshSubscriptions();
+  trustedtime::init();
+  bleturner::begin(pt::host, SETTINGS.ble);
+  Frontlight.begin(SETTINGS.frontlightBrightness, SETTINGS.frontlightWarmth, false);
+  LOG_DBG("MAIN", "Starting CrossPoint version " CROSSPOINT_VERSION);
+
+  setupDisplayAndFonts(false);
+
+  // Same landing logic as upstream: resume an interrupted reader session when
+  // the saved state asks for it, otherwise show Home.
+  if (!APP_STATE.openEpubPath.empty() && APP_STATE.lastSleepFromReader &&
+      APP_STATE.readerActivityLoadCount == 0) {
+    const auto path = APP_STATE.openEpubPath;
+    APP_STATE.openEpubPath = "";
+    APP_STATE.readerActivityLoadCount++;
+    APP_STATE.saveToFile();
+    activityManager.goToReader(path, false);
+  } else {
+    activityManager.goHome(HomeMenuItem::NONE, false);
+  }
+}
+
+// Turns Android key events into the X4's physical buttons. Touch MotionEvents
+// go straight into HalGPIO::postTouch from JNI (see nativeTouch).
+void drainAndroidInput() {
+  if (g_homeRequested.exchange(false)) {
+    activityManager.goHome();
+  }
+  std::deque<PendingKey> keys;
+  {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    keys.swap(g_keys);
+  }
+  // Keys become the X4's physical buttons: Up/Down are both the Home list
+  // navigation and the reader's previous/next page keys (sideButtonLayout
+  // PREV_NEXT: PageBack=BTN_UP, PageForward=BTN_DOWN), so the phone's volume
+  // keys drive lists and page turns without any reader-specific code here.
+  for (const auto& k : keys) {
+    switch (k.key) {
+      case AKEY_HOME:
+        // Handled through g_homeRequested (MainActivity's HOME intent sets it).
+        break;
+      case AKEY_BACK: gpio.postButton(HalGPIO::BTN_BACK, k.down); break;
+      case AKEY_CONFIRM: gpio.postButton(HalGPIO::BTN_CONFIRM, k.down); break;
+      case AKEY_LEFT: gpio.postButton(HalGPIO::BTN_LEFT, k.down); break;
+      case AKEY_RIGHT: gpio.postButton(HalGPIO::BTN_RIGHT, k.down); break;
+      case AKEY_UP: gpio.postButton(HalGPIO::BTN_UP, k.down); break;
+      case AKEY_DOWN: gpio.postButton(HalGPIO::BTN_DOWN, k.down); break;
+      case AKEY_POWER: gpio.postButton(HalGPIO::BTN_POWER, k.down); break;
+      case AKEY_PAGE_PREV: gpio.postButton(HalGPIO::BTN_UP, k.down); break;
+      case AKEY_PAGE_NEXT: gpio.postButton(HalGPIO::BTN_DOWN, k.down); break;
+      default: break;
+    }
+  }
+}
+
+void firmwareLoopOnce() {
+  gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
+  // mappedInputManager.update() polls the input HAL and resets per-frame state,
+  // so key events are posted before it; touch events are already queued in the
+  // HAL from the Android UI thread.
+  drainAndroidInput();
+  mappedInputManager.update();
+  bleturner::Scene scene{};
+  scene.where = bleturner::Where::Elsewhere;
+  scene.visit = activityManager.visit();
+  scene.pageShown = false;
+  scene.storageBusy = activityManager.requiresExclusiveStorageLoop();
+  scene.wifiOn = WiFi.getMode() != WIFI_MODE_NULL;
+  bleturner::tick(scene);
+  renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
+  activityManager.loop();
+  delay(10);
+}
+
+void appMain() {
+  // Firmware paths ("/books/x.epub", "/.crosspoint/settings.json") map onto the
+  // app's external files directory, visible over adb at
+  // /storage/emulated/0/Android/data/com.crosspoint.reader/files.
+  Storage.setRoot(g_root);
+  Storage.begin();
+  Storage.ensureDirectoryExists("/books");
+  Storage.ensureDirectoryExists("/.crosspoint");
+  LOG_INF("APP", "CrossPoint firmware on Android, storage root=%s", Storage.root().c_str());
+  // Diagnostics: creating /.crosspoint/trace_locks turns on FreeRTOS blocking
+  // primitive tracing (see freertos_shim.cpp).
+  setFreeRtosTrace(Storage.exists("/.crosspoint/trace_locks"));
+
+  HalDisplay::setPresentCallback([](void*) { notifyHostFrameReady(); }, nullptr);
+
+  firmwareSetup();
+
+  while (g_running.load()) {
+    firmwareLoopOnce();
+  }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- JNI
+extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+  g_vm = vm;
+  setWifiBridgeVm(vm);
+  setTlsBridgeVm(vm);
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+  initWifiBridgeJni(env);
+  initTlsBridgeJni(env);
+  jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
+  if (local) {
+    g_activityClass = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    g_postFrameReady = env->GetStaticMethodID(g_activityClass, "postFrameReadyStatic", "()V");
+    if (env->ExceptionCheck()) env->ExceptionClear();
+  }
+  return JNI_VERSION_1_6;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeStart(JNIEnv* env, jclass, jstring filesDir,
+                                                                               jstring) {
+  if (g_running.load()) return JNI_TRUE;
+  const char* root = env->GetStringUTFChars(filesDir, nullptr);
+  g_root = root ? root : "";
+  env->ReleaseStringUTFChars(filesDir, root);
+  g_running = true;
+  appThread = std::thread(appMain);
+  return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetForeground(JNIEnv*, jclass, jboolean) {
+  // The firmware keeps running while the activity is in the background; the
+  // Java side simply stops sampling the framebuffer.
+}
+
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativePostKey(JNIEnv*, jclass, jint key, jboolean down) {
+  {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    g_keys.push_back({static_cast<uint8_t>(key), down == JNI_TRUE});
+  }
+  if (key == AKEY_HOME && down) g_homeRequested = true;
+}
+
+// Android MotionEvents are forwarded here with coordinates normalised on the
+// 480x800 portrait frame the phone shows. The firmware's native touch frame is
+// the physical 800x480 panel: phyX = portraitY, phyY = 1 - portraitX
+// (inverse of the rotation done in nativeCopyFrame and of tapToLogical()).
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeTouch(JNIEnv*, jclass, jint action, jfloat nx,
+                                                                          jfloat ny) {
+  const float px = ny < 0.0f ? 0.0f : (ny > 1.0f ? 1.0f : ny);
+  const float py = 1.0f - (nx < 0.0f ? 0.0f : (nx > 1.0f ? 1.0f : nx));
+  uint8_t a = HalGPIO::TOUCH_UP;
+  switch (action) {
+    case 0: a = HalGPIO::TOUCH_DOWN; break;
+    case 1: a = HalGPIO::TOUCH_MOVE; break;
+    case 2: a = HalGPIO::TOUCH_UP; break;
+    default: a = HalGPIO::TOUCH_CANCEL; break;
+  }
+  gpio.postTouch(a, px, py);
+}
+
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeRescan(JNIEnv*, jclass) {
+  // Ask the library to pick up newly imported files on the next Home visit.
+  g_homeRequested = true;
+}
+
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetBattery(JNIEnv*, jclass, jint percent) {
+  setAndroidBatteryPercent(static_cast<int>(percent));
+}
+
+namespace {
+// RGB565 shades for the four panel gray levels (0 = black .. 255 = white).
+constexpr uint16_t gray565(int level) {
+  const int r5 = level * 31 / 255;
+  const int g6 = level * 63 / 255;
+  const int b5 = r5;
+  return static_cast<uint16_t>((r5 << 11) | (g6 << 5) | b5);
+}
+constexpr uint16_t kShadeBlack = gray565(0);
+constexpr uint16_t kShadeDark = gray565(96);
+constexpr uint16_t kShadeLight = gray565(168);
+constexpr uint16_t kShadeWhite = gray565(255);
+}  // namespace
+
+JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeCopyFrame(JNIEnv* env, jclass, jobject bitmap) {
+  AndroidBitmapInfo info;
+  const int rc = AndroidBitmap_getInfo(env, bitmap, &info);
+  if (rc != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+  if (info.format != ANDROID_BITMAP_FORMAT_RGB_565 || info.width != HalDisplay::DISPLAY_HEIGHT ||
+      info.height != HalDisplay::DISPLAY_WIDTH)
+    return JNI_FALSE;
+  void* pixels = nullptr;
+  if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+  const uint8_t* fb = display.getFrameBuffer();
+  const bool inverted = display.isInverted();
+  // When the last display refresh was a grayscale overlay, the firmware handed
+  // us the BW base + LSB/MSB mask planes; composite them into 4 shades
+  // (black / dark / light / white) so anti-aliased text and grayscale images
+  // look like they do on the e-paper panel. Otherwise present the BW frame.
+  const bool gray = display.grayFrameActive();
+  const uint8_t* base = gray ? display.grayBase() : fb;
+  const uint8_t* lsb = gray ? display.grayLsb() : nullptr;
+  const uint8_t* msb = gray ? display.grayMsb() : nullptr;
+  if (base) {
+    // Rotate 90 degrees counter-clockwise: 800x480 landscape framebuffer ->
+    // 480x800 portrait bitmap (the same mapping the SDK's PBM writer uses).
+    constexpr int W = HalDisplay::DISPLAY_WIDTH;   // 800
+    constexpr int H = HalDisplay::DISPLAY_HEIGHT;  // 480
+    constexpr int WB = HalDisplay::DISPLAY_WIDTH_BYTES;
+    for (int outY = 0; outY < W; outY++) {
+      auto* row = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(pixels) + outY * info.stride);
+      const int inX = outY;
+      const int inByte = inX >> 3;
+      const uint8_t inMask = static_cast<uint8_t>(1u << (7 - (inX & 7)));
+      for (int outX = 0; outX < H; outX++) {
+        const int inY = H - 1 - outX;
+        const int idx = inY * WB + inByte;
+        const bool baseWhite = (base[idx] & inMask) != 0;
+        uint16_t shade;
+        if (gray && lsb && msb) {
+          // GfxRenderer's overlay planes (grayPlanePixel()): in the LSB plane a
+          // pixel is set for the dark level, in the MSB plane for dark or light.
+          // (LSB, MSB) = 11 dark, 01 light, 00 = take black/white from the base.
+          const bool maskL = (lsb[idx] & inMask) != 0;
+          const bool maskM = (msb[idx] & inMask) != 0;
+          if (maskL && maskM)
+            shade = kShadeDark;
+          else if (!maskL && maskM)
+            shade = kShadeLight;
+          else
+            shade = baseWhite ? kShadeWhite : kShadeBlack;
+        } else {
+          shade = baseWhite ? kShadeWhite : kShadeBlack;
+        }
+        if (inverted) {
+          // Night mode: invert luminance (white <-> black, dark <-> light).
+          if (shade == kShadeBlack)
+            shade = kShadeWhite;
+          else if (shade == kShadeWhite)
+            shade = kShadeBlack;
+          else if (shade == kShadeDark)
+            shade = kShadeLight;
+          else if (shade == kShadeLight)
+            shade = kShadeDark;
+        }
+        row[outX] = shade;
+      }
+    }
+  }
+  AndroidBitmap_unlockPixels(env, bitmap);
+  return JNI_TRUE;
+}
+
+}  // extern "C"

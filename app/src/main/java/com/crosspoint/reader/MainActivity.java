@@ -1,0 +1,265 @@
+package com.crosspoint.reader;
+
+import android.app.Activity;
+import android.app.role.RoleManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+
+/**
+ * Single-activity host for the CrossPoint Reader firmware.
+ *
+ * The firmware itself (upstream ActivityManager, HomeActivity, Library,
+ * EpubReaderActivity, settings, ...) renders into an 800x480 1-bit (-ish)
+ * framebuffer on a native thread. This activity presents that framebuffer on
+ * the phone display (rotated to 480x800 and scaled), forwards touch and key
+ * input to the native side and holds the HOME role.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "CrossPoint";
+
+    static MainActivity instance;
+
+    ReaderView readerView;
+    final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private BroadcastReceiver batteryReceiver;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        instance = this;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        readerView = new ReaderView(this);
+        setContentView(readerView);
+        hideSystemBars();
+        readerView.setOnApplyWindowInsetsListener((v, insets) -> {
+            hideSystemBars();
+            return insets;
+        });
+        WifiBridge.init(this);
+        startBatteryUpdates();
+        NativeBridge.start(this);
+        requestHomeRoleIfNeeded();
+        handleIntent(getIntent());
+    }
+
+    // ------------------------------------------------------------ battery
+    private void startBatteryUpdates() {
+        final android.os.BatteryManager bm =
+                (android.os.BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+        if (bm != null) {
+            int pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            if (pct >= 0) NativeBridge.setBattery(pct);
+        }
+        final Intent sticky = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (sticky != null) {
+            int level = sticky.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+            int scale = sticky.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+            if (level >= 0 && scale > 0) NativeBridge.setBattery(Math.round(level * 100f / scale));
+        }
+        batteryReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                int level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                int scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) NativeBridge.setBattery(Math.round(level * 100f / scale));
+            }
+        };
+        registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    }
+
+    /** Immersive sticky mode: the 480x800 frame should fill the whole panel. */
+    @SuppressWarnings("deprecation")
+    private void hideSystemBars() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) {
+            // Home pressed or launcher started: ask the firmware to show Home.
+            NativeBridge.postKey(NativeBridge.KEY_HOME, true);
+            NativeBridge.postKey(NativeBridge.KEY_HOME, false);
+        }
+    }
+
+    private void requestHomeRoleIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME) && !rm.isRoleHeld(RoleManager.ROLE_HOME)) {
+                try {
+                    startActivity(rm.createRequestRoleIntent(RoleManager.ROLE_HOME));
+                } catch (Exception e) {
+                    Log.w(TAG, "HOME role request failed", e);
+                }
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        instance = this;
+        NativeBridge.setForeground(true);
+        if (readerView != null) readerView.invalidate();
+    }
+
+    @Override
+    protected void onPause() {
+        NativeBridge.setForeground(false);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (batteryReceiver != null) {
+            try {
+                unregisterReceiver(batteryReceiver);
+            } catch (Exception e) {
+                Log.w(TAG, "battery receiver unregister failed", e);
+            }
+            batteryReceiver = null;
+        }
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (NativeBridge.onKeyEvent(keyCode, true, event)) return true;
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (NativeBridge.onKeyEvent(keyCode, false, event)) return true;
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Back is forwarded to the firmware as its Back button (key events arrive
+        // through onKeyDown/onKeyUp as well; this covers gesture navigation).
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        WifiBridge.onPermissionsResult();
+    }
+
+    /** Called from native when a new firmware frame is ready. */
+    public void onFrameReady() {
+        if (readerView != null) readerView.invalidate();
+    }
+
+    public void postFrameReady() {
+        mainHandler.post(this::onFrameReady);
+    }
+
+    /** Called from any native thread when the firmware refreshed the framebuffer. */
+    public static void postFrameReadyStatic() {
+        MainActivity a = instance;
+        if (a != null) a.postFrameReady();
+    }
+
+    /** Software-drawn surface view presenting the firmware framebuffer. */
+    static class ReaderView extends View {
+        final Paint paint = new Paint();
+        final Rect dst = new Rect();
+        Bitmap frame; // 480x800 portrait RGB_565 frame filled by native
+
+        ReaderView(Context context) {
+            super(context);
+            setBackgroundColor(Color.WHITE);
+            paint.setFilterBitmap(false);
+            paint.setAntiAlias(false);
+            setOnTouchListener((v, ev) -> {
+                // Forward the full gesture (down / move / up / cancel) to the firmware,
+                // normalised against the 480x800 frame rectangle so it maps to the
+                // firmware's own panel coordinates regardless of the phone's display.
+                final int action = ev.getActionMasked();
+                int nativeAction = -1;
+                if (action == MotionEvent.ACTION_DOWN) nativeAction = NativeBridge.TOUCH_DOWN;
+                else if (action == MotionEvent.ACTION_MOVE) nativeAction = NativeBridge.TOUCH_MOVE;
+                else if (action == MotionEvent.ACTION_UP) nativeAction = NativeBridge.TOUCH_UP;
+                else if (action == MotionEvent.ACTION_CANCEL) nativeAction = NativeBridge.TOUCH_CANCEL;
+                if (nativeAction < 0) return true;
+                float x = (ev.getX() - dst.left) / Math.max(1, dst.width());
+                float y = (ev.getY() - dst.top) / Math.max(1, dst.height());
+                x = Math.max(0f, Math.min(1f, x));
+                y = Math.max(0f, Math.min(1f, y));
+                NativeBridge.postTouch(nativeAction, x, y);
+                return true;
+            });
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            // Fit 480x800 aspect into the screen, centred; spare rows stay white.
+            int dw = w;
+            int dh = Math.round(w * 800f / 480f);
+            if (dh > h) {
+                dh = h;
+                dw = Math.round(h * 480f / 800f);
+            }
+            int left = (w - dw) / 2;
+            int top = (h - dh) / 2;
+            dst.set(left, top, left + dw, top + dh);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (NativeBridge.isRunning()) {
+                if (frame == null) {
+                    frame = Bitmap.createBitmap(NativeBridge.FRAME_W, NativeBridge.FRAME_H, Bitmap.Config.RGB_565);
+                }
+                if (NativeBridge.copyFrame(frame)) {
+                    canvas.drawBitmap(frame, null, dst, paint);
+                    return;
+                }
+            }
+            // Placeholder while the firmware is not running yet.
+            canvas.drawColor(Color.WHITE);
+            Paint p = new Paint();
+            p.setColor(Color.BLACK);
+            p.setTextSize(64);
+            p.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("CrossPoint", canvas.getWidth() / 2f, canvas.getHeight() / 2f, p);
+        }
+    }
+}

@@ -1,0 +1,24 @@
+# Upstream CrossPoint Reader checkout: cloned + patched by scripts/setup-upstream.ps1
+/upstream/
+
+# Gradle / Android build outputs
+/.gradle/
+/build/
+/app/build/
+/app/.cxx/
+/app/release/
+/local.properties
+*.iml
+.idea/
+.kotlin/
+
+# Native scratch
+/native/tools/*.rsp
+/native/tools/mini.*
+/native/tools/ar.cpp
+/native/tools/list_*.txt
+/native/tools/probe_out.txt
+
+# OS noise
+.DS_Store
+Thumbs.db

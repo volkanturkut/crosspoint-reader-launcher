@@ -1,0 +1,124 @@
+# CrossPoint Reader for Android
+
+CrossPoint Reader (https://github.com/crosspoint-reader/crosspoint-reader) built for Android and
+used as a HOME launcher, targeting the Samsung Galaxy A7 2018 (SM-A750FN, LineageOS 20 / Android 13,
+arm64-v8a).
+
+## What this is
+
+The upstream firmware is ESP32 C++ (Arduino + FreeRTOS + PlatformIO). This project compiles **the
+firmware itself** — its `ActivityManager`, `HomeActivity`, `LibraryListActivity`,
+`FileBrowserActivity`, `EpubReaderActivity` (+ reader toolbar/menus), `SettingsListActivity`, the
+`components/` themes (Lyra, RoundedRaff, Base), `FreeInkUI` widgets, `GfxRenderer`, `EpdFont`, the
+`Epub`/`Section` layout engine and the firmware's own HTTP server (`CrossPointWebServer` + WebDAV) —
+with the NDK and supplies Android implementations of the hardware layer plus Arduino/FreeRTOS shims.
+
+| Upstream piece | Android side |
+| --- | --- |
+| `src/activities/**`, `src/components/**`, `src/*.cpp` (except `main.cpp` and ESP-only `platform/`) | Compiled unchanged. `native/src/app.cpp` replaces `main.cpp`: defines the firmware globals, runs setup/loop on a thread, bridges JNI. |
+| `lib/GfxRenderer`, `lib/EpdFont`, `lib/Epub` (+ PNGdec, JPEGDEC, AnimatedGIF, CoverToBmpConverter, miniz, expat, ArduinoJson, QRCode) | Compiled unchanged; see "Local changes to upstream" for the few portability edits. |
+| `lib/hal/HalDisplay` | `native/hal/HalDisplay.*`: 800x480 1-bit framebuffer + overlay grayscale planes (LSB/MSB masks as written by `GfxRenderer::grayPlanePixel`). The host composites 4-level gray and rotates to 480x800 for the phone screen. |
+| `lib/hal/HalStorage` | `native/hal/HalStorage.*`: POSIX files; firmware paths (`/books`, `/.crosspoint`, `/fonts`) map onto the app's external files dir. SdFat open-flag semantics preserved (update streams readable while written). |
+| `lib/hal/HalGPIO` | `native/hal/HalGPIO.*`: firmware built with `FREEINK_CAP_TOUCH=1`; Android MotionEvents become the firmware's touch events (tap / swipe / long press, 800x480 native frame) and keys become the X4's physical buttons. |
+| `HalClock`, `HalPowerManager`, `HalSystem`, `HalFrontlight`, `HalTiltSensor`, `HalMemory` | `native/hal/*`: phone clock, real battery percentage (Java `BatteryManager` → JNI), no front light / IMU / deep sleep. |
+| Arduino `WiFi` / `Network` | `native/shim/WiFi.h` + `native/src/wifi_bridge.cpp` → `app/.../WifiBridge.java`: real phone Wi-Fi state, network scan, join via the system `WifiNetworkSpecifier` prompt, DNS via `getaddrinfo`. No softAP. |
+| Arduino `WebServer` (3.x API) / `NetworkClient` | `native/src/webserver_impl.cpp` + `wifi_client.cpp`: a real HTTP/1.1 server on POSIX sockets (GET/POST/PUT/DELETE/WebDAV methods, multipart upload, raw bodies, chunked replies, middlewares, `RequestHandler`s). Port 80 is not bindable by Android apps, so the server falls back to 8080 and the File Transfer screen shows `http://<ip>:8080/`. |
+| `WebSocketsServer` (links2004 API) | `native/src/websocket_server.cpp`: RFC 6455 server on POSIX sockets (handshake, masked frames, fragmentation, ping/pong, close, TEXT/BIN/CONNECTED/DISCONNECTED events) for the firmware's fast binary upload path (`START:` → `READY` → BIN frames → `PROGRESS:`/`DONE`). Port 81 falls back to 8081, matching the web UI's `HTTP_PORT + 1`. |
+| `freeink::SecureClient` (SecureNet, upstream) | `native/src/secure_client_android.cpp` + `app/.../TlsBridge.java`: TLS via Android's `javax.net.ssl` `SSLSocket` (TLS 1.3/1.2, `setInsecure()` or a PEM root via `setCACert()`, short poll reads for the firmware's non-blocking loops). `SecureHttpClient`, `HttpDownloader`, `OtaUpdater`, the OPDS browser and KOReader sync run unchanged on top of it. |
+| Upstream `OtaUpdater.cpp` | Compiled as-is: the GitHub release check works over TLS; `installUpdate()` finds no ESP OTA partition and reports the firmware's normal error. |
+| `Print`/`Stream`/`String`/`Preferences`, `MDNS`, `DNSServer`, `Client`, `esp_*` headers, FreeRTOS tasks/queues/semaphores/notifications | `native/shim/`, `native/src/freertos_shim.cpp`, `android_runtime.cpp`, `serial_shim.cpp` |
+| ESP OTA partition flashing, LCP device crypto | `native/src/ota_stub.cpp`, `crypto_stub.cpp`: compile and report unsupported (no ESP partitions / wolfSSL). |
+
+### Firmware defaults on this build
+
+* Device profile: Xteink X4 / X3 (`FREEINK_DEVICE_X4/X3`) + `FREEINK_CAP_TOUCH=1`; version string
+  `2.1.0-android`.
+* No PSRAM → vector TTF fonts are off (as on the C3 devices); built-in Noto Sans 12/14/16/18 and
+  Ubuntu UI fonts are used. SD fonts from `/fonts` are discovered by the firmware's font registry.
+* Input: volume keys = Up/Down (list navigation and previous/next page in the reader), Enter/DPAD
+  centre = Confirm, Back = Back, touch = tap/swipe/long-press. HOME always returns to Home.
+* Reader tap zones default to the firmware default (centre = reader menu; pages turn by swipe);
+  the grid is configurable in Settings → Controls.
+* Bluetooth page turner uses the upstream no-radio backend.
+
+## Local changes to upstream
+
+`patches/upstream-android.patch` touches only the following upstream files (everything else is
+untouched `a61c79d`):
+
+* `lib/Epub/Epub/css/CssParser.cpp` — Android `std::from_chars` floating-point fallback.
+* `src/network/CrossPointWebServer.h/.cpp` — `getPort()`, recording the actually bound HTTP port, and
+  keeping `wsPort` in step with the WebSocket port actually bound (8081 fallback).
+* `src/activities/network/CrossPointWebServerActivity.cpp` — show the bound port in the File
+  Transfer URL/QR when it is not 80 (Android cannot bind port 80).
+* Generated at build time, not committed: `lib/I18n/I18n*.h|cpp` (`scripts/gen_i18n.py`) and
+  `src/network/html/**.generated.h` (`scripts/build_html.py`) — the same hooks PlatformIO runs.
+
+## Layout
+
+```
+upstream/     CrossPoint Reader (develop @ a61c79d) + freeink-sdk submodule — not committed;
+              created by scripts/setup-upstream.ps1 and patched with patches/upstream-android.patch
+patches/      upstream-android.patch (the only edits to upstream files)
+scripts/      setup-upstream.ps1 (clone upstream at the pinned revision, submodule, patch, codegen)
+native/       NDK CMake project producing libcrosspoint.so
+  shim/       Arduino/ESP/FreeRTOS/firmware-3rd-party headers
+  hal/        Android HalDisplay / HalStorage / HalGPIO / HalMemory / HalClock / HalPowerManager / ...
+  src/        app.cpp (host + JNI), freertos_shim, webserver_impl, websocket_server, wifi_bridge,
+              wifi_client, secure_client_android, ota_stub ...
+  third_party PNGdec 1.1.6, JPEGDEC, AnimatedGIF, ArduinoJson 7.4.2, QRCode (platformio.ini pins;
+              vendored sources only)
+app/          MainActivity (HOME + LAUNCHER), NativeBridge (JNI), WifiBridge, TlsBridge
+books/        sample EPUBs used for testing (Project Gutenberg + upstream test EPUBs)
+docs/screenshots/upstream-ui/   on-device screenshots
+```
+
+## Build and install
+
+Requirements: Android SDK (platform 37, build-tools 36), NDK 28.2, CMake 3.22.1, JDK 17+, Python 3
+with PyYAML (`pip install pyyaml`) and Git.
+
+```
+.\scripts\setup-upstream.ps1          # clone upstream a61c79d + freeink-sdk, apply patches, codegen
+.\gradlew.bat :app:assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell cmd role add-role-holder --user 0 android.app.role.HOME com.crosspoint.reader
+```
+
+CMake also regenerates the i18n tables (`scripts/gen_i18n.py`) and, when missing, the web UI
+headers (`scripts/build_html.py`) during configure.
+
+## Using it with books
+
+* Books live in `/storage/emulated/0/Android/data/com.crosspoint.reader/files/books` (push over adb,
+  or use the firmware's own **File Transfer** web UI / WebDAV from a browser on the same Wi-Fi).
+  Settings and caches live in `.crosspoint/` next to it.
+* Reading: swipe (or volume keys) to turn pages, centre tap opens the firmware reader toolbar
+  (page slider, Contents, Text, More). Settings and progress persist in `.crosspoint/`.
+* File Transfer: Home → File Transfer → Join Network → pick the network the phone is already on →
+  the screen shows `http://<phone-ip>:8080/` and a QR code for the firmware web UI. Wi-Fi scan
+  needs the runtime location / nearby-devices permission (requested on first scan).
+
+## Diagnostics
+
+Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tracing to logcat tag
+`CrossPointLock` on next launch.
+
+## Known gaps
+
+* No access-point (softAP/AP mode) file transfer / captive portal and no mDNS (`crosspoint.local`);
+  use the STA URL. Outbound TLS is the phone's own (system trust store, or `setInsecure()` as the
+  firmware does for these fetches).
+* No ESP OTA partitions / LCP DRM; DRM-protected EPUBs are not readable. The OTA screen checks
+  GitHub for a release (works) but cannot install an ESP firmware image on a phone.
+* Calibre wireless needs mDNS + a TCP server on port 54982 (discovery uses mDNS, so it cannot be
+  found automatically; the firmware's web UI / OPDS cover manual transfer instead).
+* Hardware front light, IMU tilt page-turn and BLE page turner are absent.
+* AnimatedGIF's `MAX_WIDTH` limit matches upstream (3072).
+
+### Phone settings that matter
+
+* **Restricted networking mode** (Settings → Network & internet → Restricted networking mode) must be
+  OFF, otherwise Android blocks all network traffic for apps not on the system allowlist — CrossPoint
+  included (symptom: `CrossPointTls: TLS connect ... SocketTimeoutException`).
+* Wi-Fi scanning needs the runtime *Location* / *Nearby devices* permissions (requested on first scan).
