@@ -21,6 +21,8 @@ set(CP_INCLUDES
   "${UPSTREAM}/lib/hal"
   "${SDK}/libs/hardware/BoardConfig/include"
   "${SDK}/libs/font/FreeInkFont/include"
+  "${SDK}/libs/font/FreeInkFont/third_party/freetype/include"
+  "${SDK}/libs/font/FreeInkFont/third_party/stb"
   "${SDK}/libs/book/ContentProtection/include"
   "${SDK}/libs/ui/FreeInkUI/include"
   "${SDK}/libs/assets/Icons/include"
@@ -80,8 +82,11 @@ set(CP_INCLUDES
 )
 
 set(CP_DEFINES
-  FREEINK_DEVICE_X4=1
-  FREEINK_DEVICE_X3=1
+  # Device profile: the Xteink X4 Pro (the firmware's own upstream env:x4pro).
+  # It is the 800x480 + touch + PSRAM profile: page prerendering, full-height
+  # grayscale planes and vector (TTF/OTF) fonts are compiled for it.
+  FREEINK_DEVICE_X4PRO=1
+  BOARD_HAS_PSRAM=1
   CROSSPOINT_VERSION="2.1.0-android"
   ENABLE_SERIAL_LOG
   LOG_LEVEL=2
@@ -95,6 +100,10 @@ set(CP_DEFINES
   # The Android host is the touch controller: builds the firmware's touch UI
   # (tap zones, list rows, toolbar buttons, on-screen keyboard) on the X4 profile.
   FREEINK_CAP_TOUCH=1
+  # Runtime vector fonts (TTF/OTF) via the SDK's FreeInkFont engine: upstream
+  # platformio.ini always sets these two FreeType module options.
+  FREEINK_FONT_ENABLE_AUTOHINT=1
+  FREEINK_FONT_ENABLE_CFF=1
   # Third-party image decoders: same limits the upstream PlatformIO build sets.
   PNG_MAX_BUFFERED_PIXELS=16416
   MAX_WIDTH=3072
@@ -169,6 +178,11 @@ file(GLOB JSONPARSER_SOURCES "${UPSTREAM}/lib/JsonParser/*.cpp")
 file(GLOB TRUSTEDTIME_SOURCES "${UPSTREAM}/lib/TrustedTime/*.cpp")
 file(GLOB HTTPHEADER_SOURCES "${UPSTREAM}/lib/HttpHeader/*.cpp")
 file(GLOB KOREADERSYNC_SOURCES "${UPSTREAM}/lib/KOReaderSync/*.cpp")
+# FreeInkFont vector font engine (TTF/OTF): the FreeType amalgam wrappers
+# (C) plus the SDK's FtFont/Gpos/Gsub/TtfFont consumers. Enabled by
+# CROSSPOINT_VECTOR_FONTS (BOARD_HAS_PSRAM).
+file(GLOB FREETYPE_SOURCES "${SDK}/libs/font/FreeInkFont/src/freetype/*.c")
+file(GLOB FREEINKFONT_SOURCES "${SDK}/libs/font/FreeInkFont/src/*.cpp")
 # SDK JSON/OPDS/catalog parsers used by the firmware's OPDS browser and plugins.
 file(GLOB JSONSAX_SOURCES "${SDK}/libs/network/JsonSax/src/*.cpp")
 file(GLOB OPDS_SOURCES "${SDK}/libs/network/Opds/src/*.cpp")
@@ -227,6 +241,8 @@ add_library(crosspoint SHARED
   "${UPSTREAM}/lib/uzlib/src/tinflate.c"
   src/uzlib_checksums.c
   "${SDK}/libs/font/FreeInkFont/src/FontAlloc.c"
+  ${FREETYPE_SOURCES}
+  ${FREEINKFONT_SOURCES}
   # EPUB engine + archives + XML
   ${EPUB_TOP_SOURCES}
   ${EPUB_SOURCES}

@@ -34,10 +34,26 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
 
 ### Firmware defaults on this build
 
-* Device profile: Xteink X4 / X3 (`FREEINK_DEVICE_X4/X3`) + `FREEINK_CAP_TOUCH=1`; version string
-  `2.1.0-android`.
-* No PSRAM → vector TTF fonts are off (as on the C3 devices); built-in Noto Sans 12/14/16/18 and
-  Ubuntu UI fonts are used. SD fonts from `/fonts` are discovered by the firmware's font registry.
+* Device profile: **Xteink X4 Pro** (`FREEINK_DEVICE_X4PRO=1 BOARD_HAS_PSRAM=1`), the firmware's own
+  upstream `env:x4pro` profile: 800x480 SSD1677 panel, GT911-class touch (`FREEINK_CAP_TOUCH`
+  follows from the profile), PSRAM. It is the only profile that matches what the Android host
+  really provides (touch + lots of heap) and it turns on the firmware's 800x480-tuned extras that
+  the C3 X4/X3 profile lacks:
+  * **Vector fonts** (`CROSSPOINT_VECTOR_FONTS`): the SDK's FreeInkFont engine (FreeType +
+    stb_truetype) is compiled in; `.ttf`/`.otf` files in `/fonts` are listed under Text settings →
+    Reader Font Family and rendered at any point size (built-in Noto Sans / Ubuntu fonts remain).
+  * **Page prerendering** (`PRERENDER_BUILT`): while a page is on screen the neighbouring page is
+    rendered into the extra grayscale planes, so a page turn just copies it out.
+  * Full-height grayscale planes via `BOARD_HAS_PSRAM` instead of 80-row strips.
+  * Touch first: the Android host supplies the touch input and there are no physical buttons, so
+    the X4's ADC-ladder button layout was never used anyway.
+  * The profile's own frontlight/RTC/IMU drivers are ESP32 I2C/GPIO code that never runs on
+    Android: `native/hal/` still provides the clock (`HalClock`), battery (`HalPowerManager`) and
+    gyroscope tilt (`HalTiltSensor`), and `HalFrontlight::present()` stays false (no front light).
+  * `GET /api/status` now reports `"device":"xteink_x4_pro"`, `"embeddedFonts":true`.
+* Version string `2.1.0-android`.
+* SD fonts from `/fonts` (`.ttf`, `.otf`, `.cpfont`) are discovered by the firmware's font registry;
+  `/fonts` and `/dictionaries` are created at boot so files can be pushed with `adb push`.
 * Input: volume keys = Up/Down (list navigation and previous/next page in the reader), Enter/DPAD
   centre = Confirm, Back = Back, touch = tap/swipe/long-press. HOME always returns to Home.
 * Reader tap zones default to the firmware default (centre = reader menu; pages turn by swipe);

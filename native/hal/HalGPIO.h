@@ -10,6 +10,9 @@
 #pragma once
 
 #include <Arduino.h>
+// Upstream HalGPIO.h pulls BoardConfig.h in through InputManager.h; firmware
+// headers such as MappedInputManager.h rely on that to see FREEINK_CAP_* macros.
+#include <BoardConfig.h>
 
 #include <cstdint>
 #include <deque>

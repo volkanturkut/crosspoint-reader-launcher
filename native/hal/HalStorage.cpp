@@ -47,7 +47,16 @@ bool mkdirs(const std::string& path) {
     if (!part.empty()) {
       if (!cur.empty() && cur.back() != '/') cur += '/';
       cur += part;
-      if (::mkdir(cur.c_str(), 0777) != 0 && errno != EEXIST) return false;
+      if (::mkdir(cur.c_str(), 0777) != 0) {
+        if (errno != EEXIST) return false;
+        // A stale zero-byte regular file in place of a directory (left behind
+        // by an older build of this HAL, e.g. /fonts): heal it into a directory.
+        struct stat st;
+        if (::stat(cur.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0) {
+          if (::unlink(cur.c_str()) != 0) return false;
+          if (::mkdir(cur.c_str(), 0777) != 0 && errno != EEXIST) return false;
+        }
+      }
     }
     if (slash == std::string::npos) break;
     i = slash + 1;

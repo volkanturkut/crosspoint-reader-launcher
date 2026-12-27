@@ -355,6 +355,10 @@ void appMain() {
   Storage.begin();
   Storage.ensureDirectoryExists("/books");
   Storage.ensureDirectoryExists("/.crosspoint");
+  // Side-loadable folders the firmware scans (fonts = .cpfont / .ttf / .otf,
+  // dictionaries = .dic). Creating them at boot lets files be pushed with adb.
+  Storage.ensureDirectoryExists("/fonts");
+  Storage.ensureDirectoryExists("/dictionaries");
   LOG_INF("APP", "CrossPoint firmware on Android, storage root=%s", Storage.root().c_str());
   // Diagnostics: creating /.crosspoint/trace_locks turns on FreeRTOS blocking
   // primitive tracing (see freertos_shim.cpp).
