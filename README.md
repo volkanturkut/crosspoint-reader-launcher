@@ -198,10 +198,21 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   Requires the stable update key `app/crosspoint-release.jks` (default password `crosspoint`, used
   for debug and release builds); "Install unknown apps" must be allowed for CrossPoint (done on the
   test phone with `appops set com.crosspoint.reader REQUEST_INSTALL_PACKAGES allow`).
-* LCP DRM: the crypto backend and the firmware's decrypt-on-read path are compiled and the crypto
-  primitives are verified on device, but no real LCP-protected EPUB was available here to open
-  end-to-end; device-key enrollment (`lcpdevice`) cannot work for self-built firmware (needs
-  upstream's release key), only passphrase/LCPL unlocks.
+* LCP DRM: **verified end to end** on the phone with a passphrase-protected (basic profile) LCP
+  EPUB built by `tools/make_lcp_epub.py` and served by a local OPDS + LCP test server
+  (`serve.py` from the same test folder): the OPDS feed's LCP license was fetched, the encrypted
+  EPUB fulfilled from the license's sibling URL (`OPDS/DBG: LCP local fulfill`), the passphrase
+  typed on the firmware keyboard was checked on the device (`OPDS/INF: LCP unlocked on device ...
+  expires=4070908800`), the content key was stored device-wrapped (`<book>.epub.key`, 74 bytes),
+  and opening the book logged `EBP/DBG: protected content; on-read access path open` and rendered
+  the decrypted text pages (`42-lcp-decrypted-text-page.png`). Local fulfillment patches
+  (CROSSPOINT_ANDROID only) live in `OpdsBookBrowserActivity.cpp`: if `<license-url>.epub` exists
+  next to the `.lcpl` it is fetched instead of posting the license to `lcp.freeink.org`.
+  Not available: production-profile licenses (confidential user-key transform) and device-key
+  enrollment (`lcpdevice` needs upstream's CI-injected release key) - those still require the LCP
+  service; the app reports `STR_LCP_OFFICIAL_BUILD`/`STR_LCP_UNSUPPORTED` for them.
+  The OPDS catalog must serve the license as `<name>.lcpl` and the encrypted EPUB as
+  `<name>.epub` next to it.
 * USB Mass Storage ("USB Drive" on the X4 Pro) is not available to Android apps; instead the
   firmware runs on the public folder **`/sdcard/CrossPoint`** (books, fonts, dictionaries,
   `.crosspoint`), which Android's MTP "File transfer" shows to a PC and the Files app shows on the
