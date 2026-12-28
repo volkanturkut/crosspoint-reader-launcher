@@ -71,10 +71,9 @@ final class NativeBridge {
             } catch (Throwable t) {
                 Log.w(TAG, "screen metrics failed", t);
             }
-            // Storage root: the app-specific external files dir when available, so
-            // books can be copied with adb/USB without root; internal files otherwise.
-            java.io.File base = activity.getExternalFilesDir(null);
-            if (base == null) base = activity.getFilesDir();
+            // Storage root: the public /sdcard/CrossPoint folder when All-files access is
+            // granted (visible over USB/MTP), else the app-specific external files dir.
+            java.io.File base = StorageBridge.resolveRoot(activity);
             started = nativeStart(base.getAbsolutePath(), activity.getCacheDir().getAbsolutePath());
             Log.i(TAG, "nativeStart -> " + started + " root=" + base.getAbsolutePath());
         }

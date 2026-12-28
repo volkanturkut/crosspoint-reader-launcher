@@ -179,6 +179,7 @@ public class MainActivity extends Activity {
         instance = this;
         NativeBridge.setForeground(true);
         BrightnessBridge.reapply();
+        StorageBridge.onResume();
         if (readerView != null) readerView.invalidate();
     }
 

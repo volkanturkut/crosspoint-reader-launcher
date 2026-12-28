@@ -46,14 +46,15 @@ index 3b283f0..c6625b1 100644
  
  // Collect up to 4 whitespace-separated tokens for a CSS edge-value shorthand
 diff --git a/lib/I18n/translations/english.yaml b/lib/I18n/translations/english.yaml
-index df2a098..471cad1 100644
+index df2a098..2aa804c 100644
 --- a/lib/I18n/translations/english.yaml
 +++ b/lib/I18n/translations/english.yaml
-@@ -593,6 +593,7 @@ STR_KB_HINT_UPPER_SECONDARY: "Hold SELECT for UPPERCASE or secondary char"
+@@ -593,6 +593,8 @@ STR_KB_HINT_UPPER_SECONDARY: "Hold SELECT for UPPERCASE or secondary char"
  STR_KB_HINT_LOWER_SECONDARY: "Hold SELECT for lowercase or secondary char"
  STR_KB_HINT_URL_SNIPPETS: "Press URL for snippets"
  STR_SD_FIRMWARE_UPDATE: "SD Card Firmware Update"
 +STR_INSTALL_APK_FROM_STORAGE: "Install APK from Storage"
++STR_STORAGE_FOLDER: "Storage Folder (USB/MTP)"
  STR_SELECT_FIRMWARE_FILE: "Select firmware file (.bin)"
  STR_NO_BIN_FILES: "No .bin files found"
  STR_VALIDATING_FIRMWARE: "Validating firmware..."
@@ -200,18 +201,20 @@ index a348bef..42e9bc4 100644
      if (confirmPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
      // Popup dismissed without a selection (Back button or tap outside): cancel.
 diff --git a/src/activities/settings/SettingsActivity.cpp b/src/activities/settings/SettingsActivity.cpp
-index f624b30..c4198d2 100644
+index f624b30..97a2f8c 100644
 --- a/src/activities/settings/SettingsActivity.cpp
 +++ b/src/activities/settings/SettingsActivity.cpp
-@@ -1,6 +1,7 @@
+@@ -1,7 +1,9 @@
  #include "SettingsActivity.h"
  
  #include <BlePageTurner.h>
 +#include <ApkInstall.h>
  #include <BoardConfig.h>
++#include <StorageBridgeNative.h>
  #include <GfxRenderer.h>
  #include <HalClock.h>
-@@ -235,10 +236,17 @@ void SettingsActivity::rebuildSettings() {
+ #include <HalDisplay.h>
+@@ -235,10 +237,20 @@ void SettingsActivity::rebuildSettings() {
    // asset isn't published yet just report no update available. The Picco's
    // stock layout has one app slot (partitions_picco.csv), so it cannot update
    // itself either way.
@@ -220,6 +223,9 @@ index f624b30..c4198d2 100644
 +  // picked from storage); there is no ESP bootloader to flash from SD.
 +  addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
 +  addAction(SettingsSection::General, StrId::STR_INSTALL_APK_FROM_STORAGE, SettingAction::InstallApkFromStorage);
++  // Books live in /sdcard/CrossPoint once All-files access is granted, so a PC
++  // sees them over USB (MTP "File transfer"); this row opens that grant page.
++  addAction(SettingsSection::General, StrId::STR_STORAGE_FOLDER, SettingAction::StorageFolder);
 +#else
    if (!BoardConfig::isPicco()) {
      addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
@@ -229,7 +235,7 @@ index f624b30..c4198d2 100644
    addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
    rebuildRowItems();
  }
-@@ -509,6 +517,13 @@ void SettingsActivity::toggleSelectedSetting() {
+@@ -509,6 +521,18 @@ void SettingsActivity::toggleSelectedSetting() {
        case SettingAction::SdFirmwareUpdate:
          startActivityForResult(std::make_unique<SdFirmwareUpdateActivity>(renderer, mappedInput), resultHandler);
          break;
@@ -239,20 +245,26 @@ index f624b30..c4198d2 100644
 +        // handed to the system package installer (ApkInstallBridge.java).
 +        apk_update::pickFromStorage();
 +        break;
++      case SettingAction::StorageFolder:
++        // Opens Android's "All files access" page; once granted, the next start
++        // moves the firmware root to /sdcard/CrossPoint (StorageBridge.java).
++        storage_bridge::openAllFilesSettings();
++        break;
 +#endif
        case SettingAction::DownloadFonts:
          startActivityForResult(std::make_unique<FontDownloadActivity>(renderer, mappedInput),
                                 [this](const ActivityResult&) {
 diff --git a/src/activities/settings/SettingsActivity.h b/src/activities/settings/SettingsActivity.h
-index 3fd2799..abaf35e 100644
+index 3fd2799..dc8a6ee 100644
 --- a/src/activities/settings/SettingsActivity.h
 +++ b/src/activities/settings/SettingsActivity.h
-@@ -29,6 +29,9 @@ enum class SettingAction {
+@@ -29,6 +29,10 @@ enum class SettingAction {
    RefreshLibrary,
    CheckForUpdates,
    SdFirmwareUpdate,
 +#if CROSSPOINT_ANDROID
 +  InstallApkFromStorage,
++  StorageFolder,
 +#endif
    Language,
    DownloadFonts,

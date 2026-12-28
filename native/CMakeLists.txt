@@ -214,6 +214,7 @@ add_library(crosspoint SHARED
   src/dns_server.cpp
   src/ota_stub.cpp
   src/apk_install_android.cpp
+  src/storage_bridge_android.cpp
   hal/HalDisplay.cpp
   hal/HalStorage.cpp
   hal/HalGPIO.cpp

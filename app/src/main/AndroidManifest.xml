@@ -1,11 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Touch feedback (firmware HapticFeedback -> HalHaptics -> phone vibrator). -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- APK self-update: hand a downloaded/selected APK to Android's package installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Public storage root /sdcard/CrossPoint so books show over USB/MTP. Granted in
+         Settings -> Apps -> Special app access -> All files access (the firmware's
+         Settings -> System -> Storage Folder row opens that page). Not granted: the
+         app falls back to its private external files directory. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <!-- Wi-Fi HAL: read the phone's Wi-Fi state and join networks for the firmware. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

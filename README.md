@@ -138,9 +138,13 @@ headers (`scripts/build_html.py`) during configure.
 
 ## Using it with books
 
-* Books live in `/storage/emulated/0/Android/data/com.crosspoint.reader/files/books` (push over adb,
-  or use the firmware's own **File Transfer** web UI / WebDAV from a browser on the same Wi-Fi).
-  Settings and caches live in `.crosspoint/` next to it.
+* Books live in **`/storage/emulated/0/CrossPoint/books`** once All-files access is granted (the
+  folder shows over USB/MTP "File transfer", in the Files app, and with `adb push`); until then the
+  app-private `/storage/emulated/0/Android/data/com.crosspoint.reader/files/books` is used and
+  copied over automatically on the first start after the grant. The firmware's own **File Transfer**
+  web UI / WebDAV (browser on the same Wi-Fi), Calibre and the OPDS browser write into the same
+  place. Settings and caches live in `.crosspoint/` next to it. On the host side the firmware always
+  sees this folder as `/`, `/books`, `/fonts`, `/dictionaries`.
 * Reading: swipe (or volume keys) to turn pages, centre tap opens the firmware reader toolbar
   (page slider, Contents, Text, More). Settings and progress persist in `.crosspoint/`.
   With **Settings → Reading → Tilt Page Turn** set to Normal (or Inverted), a quick flick of the
@@ -198,10 +202,17 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   primitives are verified on device, but no real LCP-protected EPUB was available here to open
   end-to-end; device-key enrollment (`lcpdevice`) cannot work for self-built firmware (needs
   upstream's release key), only passphrase/LCPL unlocks.
-* USB Mass Storage ("USB Drive" on the X4 Pro) is not available to Android apps; use File Transfer
-  (web UI/WebDAV), Calibre or adb. Books currently live in the app-private dir
-  `/Android/data/com.crosspoint.reader/files`, so they do not show over MTP; a public
-  `/sdcard/CrossPoint` root (with All-files access) would expose them - not done yet.
+* USB Mass Storage ("USB Drive" on the X4 Pro) is not available to Android apps; instead the
+  firmware runs on the public folder **`/sdcard/CrossPoint`** (books, fonts, dictionaries,
+  `.crosspoint`), which Android's MTP "File transfer" shows to a PC and the Files app shows on the
+  phone. Writing there needs Android's "All files access" (`MANAGE_EXTERNAL_STORAGE`): grant it via
+  the firmware's **Settings -> System -> Storage Folder (USB/MTP)** row (`appops set
+  com.crosspoint.reader MANAGE_EXTERNAL_STORAGE allow` from adb). On the first start after the
+  grant the old `/Android/data/com.crosspoint.reader/files` content is copied over once
+  (`CrossPointStorage: migration done: 46 files, 3301497 bytes`) and the root becomes
+  `/storage/emulated/0/CrossPoint`; while the grant is missing the firmware keeps using the
+  app-private dir as before. File Transfer (web UI/WebDAV), Calibre and adb keep working on the
+  new path.
 * Calibre Wireless works with the CrossPoint device plugin over its own UDP 8134 discovery +
   WebSocket upload (verified with the plugin's `ws_client.py`). Calibre itself was not installed on
   the test PC, so the plugin was exercised directly rather than through the Calibre GUI.

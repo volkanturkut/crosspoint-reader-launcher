@@ -55,5 +55,10 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
         }
+        debug {
+            // Same update key as release: an adb-installed debug build can be
+            // updated in place by a release APK from GitHub (and vice versa).
+            signingConfig = signingConfigs.getByName("release")
+        }
     }
 }
