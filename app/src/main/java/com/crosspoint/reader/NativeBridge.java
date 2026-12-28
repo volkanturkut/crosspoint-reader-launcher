@@ -121,10 +121,14 @@ final class NativeBridge {
             // previous/next page keys, so the volume rocker maps to them.
             case KeyEvent.KEYCODE_VOLUME_UP:
             case KeyEvent.KEYCODE_PAGE_UP:
+            // BLE HID remotes on the consumer page often report media keys
+            // (Android's HID host turns them into MEDIA_PREVIOUS/NEXT).
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
                 postKey(KEY_UP, down);
                 return true;
             case KeyEvent.KEYCODE_VOLUME_DOWN:
             case KeyEvent.KEYCODE_PAGE_DOWN:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
                 postKey(KEY_DOWN, down);
                 return true;
             case KeyEvent.KEYCODE_BACK:

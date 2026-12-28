@@ -244,18 +244,20 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   PRIVILEGED permission` (an Android 13+ platform restriction against HID sniffing, unchanged in
   Android 14; fixed only in Android 15). The bridge therefore falls back to Android's own HID host:
   it bonds the remote (`createBond()`, system pairing dialog) and treats the target as linked when
-  `BluetoothManager.getConnectedDevices(HID_HOST)` reports it (`hidHostLinked()`), after which the
-  system delivers the remote's keys as ordinary key events (aim at `BleBridge.onHidHostKey` — see
-  the note below). With the Windows soft peripheral the bond was rejected by the PC (it has no
-  pairing acceptor), so the HID-host key path could not be completed here; on a real BLE HID remote
-  the system pairing dialog is the remaining manual step. Direct `GATT 133` connects are retried in
-  autoConnect mode.
-  * Open follow-up for the HID-host fallback: the periodic HID host link check
-    (`hidHostLinked()`) makes the reader consider the remote linked, and Android then delivers the
-    remote's Page/Volume keys to the activity as `KEYCODE_PAGE_DOWN`/`KEYCODE_VOLUME_UP` etc., which
-    `NativeBridge.onKeyEvent` already forwards as Up/Down (page turns in the reader). Left/Right
-    arrow keys of a remote that sends them as directional keys are not yet mapped to page turns;
-    test with a physical remote and extend `NativeBridge.onKeyEvent` if its keys differ.
+  `BluetoothManager.getConnectedDevices(HID_HOST)` reports it (`hidHostLinked()`), after which
+  the system delivers the remote's keys as ordinary key events. With the Windows soft peripheral the
+  bond was rejected by the PC (the PC answered SMP with a passkey request and never completed the
+  pairing: `smp_proc_pairing_cmpl: Pairing process has failed ... SMP_RSP_TIMEOUT`), so the bond
+  step and a real physical BLE HID remote remain untested; on a real remote the system pairing
+  dialog is the remaining manual step. Direct `GATT 133` connects are retried in autoConnect mode.
+  * HID-host key path verified on the device without hardware: a debug-only broadcast
+    (`am broadcast -a com.crosspoint.reader.BLE_HID_HOST --ez linked true --es addr AA:BB:CC:DD:EE:FF`)
+    makes `hidHostLinked()` report the bonded remote as linked. The reader then shows the book in
+    the status bar (no "Bluetooth Failed") and Android key events delivered the way the HID host
+    delivers a remote's keys turn the pages: `KEYCODE_DPAD_RIGHT` -> page 1/9 -> 2/9, and the
+    consumer-page media keys now mapped in `NativeBridge.onKeyEvent` (`KEYCODE_MEDIA_NEXT`/`_PREVIOUS`
+    -> Down/Up) and `KEYCODE_PAGE_DOWN`/`PAGE_UP` each turned the page
+    (`Progress saved: ... offset=553 page=2` / `offset=248 page=1`; screenshots 50, 51).
 * Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
   Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
   `ReaderUtils::detectPageTurn` do the rest).

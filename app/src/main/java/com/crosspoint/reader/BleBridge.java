@@ -94,6 +94,7 @@ public class BleBridge {
                 IntentFilter f = new IntentFilter();
                 f.addAction("com.crosspoint.reader.BLE_REPORT");
                 f.addAction("com.crosspoint.reader.BLE_CONNECTED");
+                f.addAction("com.crosspoint.reader.BLE_HID_HOST");
                 appCtx.registerReceiver(new android.content.BroadcastReceiver() {
                     @Override public void onReceive(Context context, Intent intent) {
                         if ("com.crosspoint.reader.BLE_CONNECTED".equals(intent.getAction())) {
@@ -112,6 +113,17 @@ public class BleBridge {
                                 connectedName = "";
                                 Log.i(TAG, "debug: simulated link down");
                             }
+                        } else if ("com.crosspoint.reader.BLE_HID_HOST".equals(intent.getAction())) {
+                            // Debug only: pretend Android's HID host has a bonded remote
+                            // linked (the real link cannot be exercised without hardware).
+                            debugHidHost = intent.getBooleanExtra("linked", false);
+                            if (debugHidHost) {
+                                targetAddr = intent.getStringExtra("addr") != null ? intent.getStringExtra("addr") : "AA:BB:CC:DD:EE:FF";
+                                connectedName = intent.getStringExtra("name") != null ? intent.getStringExtra("name") : "Bonded Remote";
+                            } else {
+                                connectedName = "";
+                            }
+                            Log.i(TAG, "debug: HID host link simulated=" + debugHidHost);
                         } else {
                             int id = intent.getIntExtra("id", 1);
                             int page = intent.getIntExtra("page", PAGE_KEYBOARD);
@@ -156,7 +168,7 @@ public class BleBridge {
         }
         running = true;
         lastFailure = "";
-        if (!targetAddr.isEmpty()) {
+        if (!targetAddr.isEmpty() && !hidHostLinked()) {
             if (gattNotificationsBlocked) {
                 // Android's HID host carries the keys once the remote is bonded.
                 ensureBond(targetAddr);
@@ -343,7 +355,7 @@ public class BleBridge {
         targetAddr = addr;
         // A bonded remote is driven by Android's HID host (the only way to get its
         // keys on Android 13+); bonding shows the system pairing dialog once.
-        ensureBond(addr);
+        if (!hidHostLinked()) ensureBond(addr);
         if (connected && addr.equalsIgnoreCase(connectedAddr)) return true;
         if (gattNotificationsBlocked) {
             Log.i(TAG, "GATT report path blocked on this OS; using the HID host for " + addr);
@@ -571,6 +583,8 @@ public class BleBridge {
     // ---- Android HID host path (bonded remote, keys arrive as KeyEvents) -------
 
     private static final int PROFILE_HID_HOST = 19;  // BluetoothProfile.HID_HOST
+    // Debug builds only: pretend the HID host link is up (set by BleBridge BLE_HID_HOST broadcast).
+    private static volatile boolean debugHidHost = false;
     private static long lastHidCheckMs = 0;
     private static boolean lastHidLinked = false;
 
@@ -578,6 +592,10 @@ public class BleBridge {
     private static boolean hidHostLinked() {
         final String addr = targetAddr;
         if (adapter == null || addr == null || addr.isEmpty()) return false;
+        if (debugHidHost) {
+            connectedAddr = addr;
+            return true;  // debug simulation: bonded remote present in the system HID host
+        }
         final long now = System.currentTimeMillis();
         if (now - lastHidCheckMs < 1000 && (lastHidLinked || connected)) return lastHidLinked;
         lastHidCheckMs = now;
