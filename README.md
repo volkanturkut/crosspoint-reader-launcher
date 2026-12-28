@@ -156,15 +156,27 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   devices that resolve mDNS (most desktops/phones do; some Windows setups need Bonjour/mDNS enabled
   on the active adapter). Outbound TLS is the phone's own (system trust store, or `setInsecure()`
   as the firmware does for these fetches).
-* No ESP OTA partitions / LCP DRM; DRM-protected EPUBs are not readable. The OTA screen checks
-  GitHub for a release (works) but cannot install an ESP firmware image on a phone.
+* OTA: the GitHub release check works over TLS, but installing an ESP firmware image is impossible on
+  a phone (no OTA partition / bootloader); `firmware_flash` reports "No OTA partition". An APK
+  self-update (release APK download + Android package installer, or picking an APK from storage) is
+  not built yet.
+* LCP DRM: the crypto backend and the firmware's decrypt-on-read path are compiled and the crypto
+  primitives are verified on device, but no real LCP-protected EPUB was available here to open
+  end-to-end; device-key enrollment (`lcpdevice`) cannot work for self-built firmware (needs
+  upstream's release key), only passphrase/LCPL unlocks.
+* USB Mass Storage ("USB Drive" on the X4 Pro) is not available to Android apps; use File Transfer
+  (web UI/WebDAV), Calibre or adb. Books currently live in the app-private dir
+  `/Android/data/com.crosspoint.reader/files`, so they do not show over MTP; a public
+  `/sdcard/CrossPoint` root (with All-files access) would expose them - not done yet.
 * Calibre Wireless works with the CrossPoint device plugin over its own UDP 8134 discovery +
   WebSocket upload (verified with the plugin's `ws_client.py`). Calibre itself was not installed on
   the test PC, so the plugin was exercised directly rather than through the Calibre GUI.
-* Hardware front light and the BLE page turner are absent. Tilt page-turn uses the phone's
-  gyroscope (Settings → Reading → Tilt Page Turn: Normal / Inverted; the firmware's upstream
-  `HalTiltSensor` state machine and `ReaderUtils::detectPageTurn` do the rest).
+* BLE page turner is absent. Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
+  Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
+  `ReaderUtils::detectPageTurn` do the rest).
 * AnimatedGIF's `MAX_WIDTH` limit matches upstream (3072).
+* Orientation modes other than Portrait are still untested on the host rotation; memory stats are
+  still constants (256 MB free); Wi-Fi has no WifiLock yet.
 
 ### Phone settings that matter
 
