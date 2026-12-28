@@ -72,6 +72,7 @@ set(CP_INCLUDES
   "${UPSTREAM}/lib/HttpHeader"
   "${UPSTREAM}/lib/TrustedTime"
   "${UPSTREAM}/lib/BlePageTurner/include"
+  "${UPSTREAM}/lib/BlePageTurner/src"
   "${UPSTREAM}/lib/JsonParser"
   "${UPSTREAM}/lib/KOReaderSync"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/PNGdec/src"
@@ -183,7 +184,11 @@ file(GLOB_RECURSE APP_SOURCES "${UPSTREAM}/src/*.cpp")
 list(FILTER APP_SOURCES EXCLUDE REGEX "/main\\.cpp$")
 list(FILTER APP_SOURCES EXCLUDE REGEX "/src/platform/")
 list(FILTER APP_SOURCES EXCLUDE REGEX "/src/network/(FirmwareFlasher|OtaBootSwitch|LcpDevice)\\.cpp$")
+# BLE page turner: Runtime.cpp + the Android BLE radio port (ble_radio_android.cpp
+# over BleBridge.java). The SDK NimBLE SdkRadio.cpp and the NoRadio.cpp stub are
+# not compiled on Android.
 file(GLOB BLETURNER_SOURCES "${UPSTREAM}/lib/BlePageTurner/src/*.cpp")
+list(FILTER BLETURNER_SOURCES EXCLUDE REGEX "/(NoRadio|SdkRadio)\\.cpp$")
 file(GLOB JSONPARSER_SOURCES "${UPSTREAM}/lib/JsonParser/*.cpp")
 file(GLOB TRUSTEDTIME_SOURCES "${UPSTREAM}/lib/TrustedTime/*.cpp")
 file(GLOB HTTPHEADER_SOURCES "${UPSTREAM}/lib/HttpHeader/*.cpp")
@@ -215,6 +220,7 @@ add_library(crosspoint SHARED
   src/ota_stub.cpp
   src/apk_install_android.cpp
   src/storage_bridge_android.cpp
+  src/ble_radio_android.cpp
   hal/HalDisplay.cpp
   hal/HalStorage.cpp
   hal/HalGPIO.cpp

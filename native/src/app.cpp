@@ -132,7 +132,9 @@ bleturner::Heap heap() {
   const auto h = HalMemory::getInternalHeap();
   return {h.freeBytes, h.largestBlockBytes};
 }
-bool releaseCaches() { return false; }
+// Font caches are ordinary heap here (no PSRAM segmentation), so there is
+// nothing the radio needs freed before its "stack" comes up.
+bool releaseCaches() { return true; }
 bool deliver(bleturner::Action action) {
   switch (action) {
     case bleturner::Action::NextPage: return activityManager.remoteTurn(true, false);
@@ -179,6 +181,13 @@ void initBrightnessBridgeJni(void* env);
 // hal/HalHaptics.cpp: JavaVM and JNI hooks for HapticBridge.java (vibrator).
 void setHapticBridgeVm(void* vm);
 void initHapticBridgeJni(void* env);
+// src/ble_radio_android.cpp: JavaVM and JNI hooks for BleBridge.java (BLE page turner).
+namespace bleturner {
+namespace port {
+void setBleBridgeVm(JavaVM* vm);
+void initBleBridgeJni(JNIEnv* env);
+}  // namespace port
+}  // namespace bleturner
 // src/content_crypto_android.cpp: JavaVM and JNI hooks for CryptoBridge.java (LCP).
 namespace freeink {
 namespace content {
@@ -417,13 +426,21 @@ void firmwareLoopOnce() {
     activityManager.goToSleep(true);  // renders the firmware sleep screen (cover / last page)
     setHostKeepAwake(false);          // Android's display timeout turns the screen off
   }
+  // Bluetooth page turner (same scene as upstream main.cpp's loop): the radio
+  // starts only while a book is in front and its page has been painted.
   bleturner::Scene scene{};
-  scene.where = bleturner::Where::Elsewhere;
+  const bool homeShown = activityManager.isForegroundHomeShown();
+  const bool remoteContext = activityManager.isRemoteReaderContext();
+  scene.where = remoteContext ? bleturner::Where::Reader
+                : homeShown   ? bleturner::Where::Home
+                              : bleturner::Where::Elsewhere;
   scene.visit = activityManager.visit();
-  scene.pageShown = false;
+  scene.pageShown = homeShown || remoteContext;
   scene.storageBusy = activityManager.requiresExclusiveStorageLoop();
   scene.wifiOn = WiFi.getMode() != WIFI_MODE_NULL;
-  bleturner::tick(scene);
+  scene.sleeping = g_sleepScreenShown;
+  const bool remoteActed = bleturner::tick(scene);
+  if (remoteActed) g_lastActivityMs = millis();  // a remote press counts as user activity
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
   // Tilt page turn (same call as upstream main.cpp's loop): the upstream
   // state machine polls the phone gyroscope only while tilt is enabled and a
@@ -479,6 +496,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   setHapticBridgeVm(vm);
   apk_update::setApkBridgeVm(vm);
   storage_bridge::setStorageBridgeVm(vm);
+  bleturner::port::setBleBridgeVm(vm);
   freeink::content::setCryptoBridgeVm(vm);
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -489,6 +507,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   initHapticBridgeJni(env);
   apk_update::initApkBridgeJni(env);
   storage_bridge::initStorageBridgeJni(env);
+  bleturner::port::initBleBridgeJni(env);
   freeink::content::initCryptoBridgeJni(env);
   jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
   if (local) {

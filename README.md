@@ -227,7 +227,19 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
 * Calibre Wireless works with the CrossPoint device plugin over its own UDP 8134 discovery +
   WebSocket upload (verified with the plugin's `ws_client.py`). Calibre itself was not installed on
   the test PC, so the plugin was exercised directly rather than through the Calibre GUI.
-* BLE page turner is absent. Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
+* BLE page turner: implemented for Android as a BLE HID-over-GATT central (`BleBridge.java`:
+  `BluetoothLeScanner` scan, `BluetoothGatt` connect, HID service 0x1812 discovery, Report/Report
+  Map/Protocol Mode, CCCD notifications, report-map usage-page parsing; `native/src/ble_radio_android.cpp`
+  implements `bleturner::port` and decodes keyboard-page 0x07 and consumer-page 0x0C reports into key
+  presses / raw edges for upstream's `Runtime.cpp`). Settings -> Connectivity -> Bluetooth Page
+  Turner shows the toggle, Scan for Remotes and Paired Remotes; the reader starts the radio on page
+  show. Verified on the phone: the settings screen lists "Scan for Remotes" (`CrossPointBle: LE scan
+  started`), the toggle went On (`begin -> ok`), and in a book a simulated link + injected HID reports
+  turned pages (`key usage 0x4F ... -> next`, consumer `0xE9 ... -> next`, `key usage 0x50 ... ->
+  previous`). Not verified with a physical BLE remote (none was available on this PC); no real
+  GATT connection was made, so connect/notification details were exercised only through the
+  report-injection path.
+* Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
   Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
   `ReaderUtils::detectPageTurn` do the rest).
 * AnimatedGIF's `MAX_WIDTH` limit matches upstream (3072).

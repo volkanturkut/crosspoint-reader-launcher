@@ -61,11 +61,30 @@ public class MainActivity extends Activity {
         BrightnessBridge.init(this);
         HapticBridge.init(this);
         ApkInstallBridge.init(this);
+        BleBridge.init(this);
+        requestBlePermissionsIfNeeded();
         registerScreenReceiver();
         startBatteryUpdates();
         NativeBridge.start(this);
         requestHomeRoleIfNeeded();
         handleIntent(getIntent());
+    }
+
+    /** Android 12+: BLE scan/connect need runtime permissions (used by the BLE page turner). */
+    private void requestBlePermissionsIfNeeded() {
+        if (Build.VERSION.SDK_INT < 31) return;
+        try {
+            String[] needed = new String[]{
+                    android.Manifest.permission.BLUETOOTH_SCAN,
+                    android.Manifest.permission.BLUETOOTH_CONNECT};
+            boolean missing = false;
+            for (String p : needed) {
+                if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) missing = true;
+            }
+            if (missing) requestPermissions(needed, 2003);
+        } catch (Throwable t) {
+            Log.w(TAG, "BLE permission request failed", t);
+        }
     }
 
     // ------------------------------------------------------------ sleep / screen
