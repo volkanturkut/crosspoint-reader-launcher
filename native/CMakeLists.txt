@@ -73,6 +73,8 @@ set(CP_INCLUDES
   "${UPSTREAM}/lib/TrustedTime"
   "${UPSTREAM}/lib/BlePageTurner/include"
   "${UPSTREAM}/lib/BlePageTurner/src"
+  # MultiTouchGestureMath.h (classifyPinch/classifyRotation) used by nativePinch
+  "${SDK}/libs/hardware/InputManager/src"
   "${UPSTREAM}/lib/JsonParser"
   "${UPSTREAM}/lib/KOReaderSync"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/PNGdec/src"

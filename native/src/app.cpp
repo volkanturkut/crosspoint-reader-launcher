@@ -43,6 +43,7 @@
 #include <SdCardFontSystem.h>
 #include <SilentRestart.h>
 #include <TrustedTime.h>
+#include <MultiTouchGestureMath.h>
 #include <WiFi.h>
 #include <WifiCredentialStore.h>
 #include "components/UITheme.h"
@@ -582,6 +583,36 @@ JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeTouch(JNIEn
     default: a = HalGPIO::TOUCH_CANCEL; break;
   }
   gpio.postTouch(a, px, py);
+}
+
+// Two-finger pinch classified with the SDK's own gesture math (classifyPinch):
+// the four points are the two contacts' start and end positions, normalised
+// on the logical frame. Posted to HalGPIO as a one-shot pinch event; the
+// reader's wasPinch() steps the font size up/down.
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativePinch(JNIEnv*, jclass, jfloat s1x, jfloat s1y,
+                                                                          jfloat s2x, jfloat s2y, jfloat e1x,
+                                                                          jfloat e1y, jfloat e2x, jfloat e2y) {
+  const float fw = static_cast<float>(renderer.getScreenWidth());
+  const float fh = static_cast<float>(renderer.getScreenHeight());
+  freeink::input_detail::GesturePoint a{static_cast<int32_t>(s1x * fw), static_cast<int32_t>(s1y * fh)};
+  freeink::input_detail::GesturePoint b{static_cast<int32_t>(s2x * fw), static_cast<int32_t>(s2y * fh)};
+  freeink::input_detail::GesturePoint c{static_cast<int32_t>(e1x * fw), static_cast<int32_t>(e1y * fh)};
+  freeink::input_detail::GesturePoint d{static_cast<int32_t>(e2x * fw), static_cast<int32_t>(e2y * fh)};
+  freeink::input_detail::PinchResult r;
+  if (freeink::input_detail::classifyPinch(a, b, c, d, r)) {
+    __android_log_print(ANDROID_LOG_INFO, "CrossPoint", "PINCH scale=%.3f center=(%d,%d)", r.scale, r.centerX,
+                        r.centerY);
+    gpio.postPinch(r.scale);
+  } else {
+    __android_log_print(ANDROID_LOG_DEBUG, "CrossPoint", "two-finger gesture not a pinch");
+  }
+}
+
+// Debug builds only: inject a pinch scale directly (to test the reader's
+// font-size step without touching the screen).
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativePinchInject(JNIEnv*, jclass, jfloat scale) {
+  __android_log_print(ANDROID_LOG_INFO, "CrossPoint", "PINCH injected scale=%.3f", scale);
+  gpio.postPinch(scale);
 }
 
 JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeRescan(JNIEnv*, jclass) {

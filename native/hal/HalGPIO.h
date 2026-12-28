@@ -90,7 +90,12 @@ class HalGPIO {
   uint32_t touchFrameTime() const { return frameTime_; }
   unsigned long lastTouchHeldMs() const { return lastHeldMs_; }
   bool wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd) const;
-  bool wasPinch(float&) const { return false; }
+  // Two-finger pinch on release (multi-touch boards): scale < 1 pinched in,
+  // > 1 spread apart. Consumed on read (one-shot event).
+  bool wasPinch(float& scale) const;
+  // Posted from the Android host (nativePinch in app.cpp) after classifying a
+  // two-contact gesture with the SDK's MultiTouchGestureMath (classifyPinch).
+  void postPinch(float scale);
   bool wasTouchActivity() const { return activity_; }
   void setSharedConfirmPowerShortPressEmitsPower(bool) {}
   bool verifyPowerButtonWakeup(unsigned long) { return true; }
@@ -142,6 +147,10 @@ class HalGPIO {
   bool longPressEvent_ = false;
   bool activity_ = false;
   float swipeEndX_ = 0, swipeEndY_ = 0;
+
+  // Two-finger pinch (set by postPinch from the Android host, consumed by wasPinch).
+  mutable bool pinchPending_ = false;
+  mutable float pinchScale_ = 1.0f;
 };
 
 extern HalGPIO gpio;

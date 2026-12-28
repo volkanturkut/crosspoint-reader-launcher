@@ -265,6 +265,23 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
     consumer-page media keys now mapped in `NativeBridge.onKeyEvent` (`KEYCODE_MEDIA_NEXT`/`_PREVIOUS`
     -> Down/Up) and `KEYCODE_PAGE_DOWN`/`PAGE_UP` each turned the page
     (`Progress saved: ... offset=553 page=2` / `offset=248 page=1`; screenshots 50 (before the link: "Bluetooth Failed"), 51 (linked: book title, page 2/9)).
+* **Two-finger pinch in the reader steps the font size** (spread = larger, pinch in = smaller).
+  Upstream gates this to the Metalio E-Ink4-Plus board ("until the other multi-touch boards are
+  tested"); on Android the host supplies real multi-touch, so the gate is opened under
+  `CROSSPOINT_ANDROID` (`EpubReaderActivity.cpp`). `ReaderView` cancels the single-contact stream
+  when a second finger lands, tracks both contacts and passes their start/end points to
+  `NativeBridge.nativePinch`, which classifies the gesture with the SDK's own
+  `classifyPinch()` (`MultiTouchGestureMath.h`) and posts the scale to `HalGPIO::postPinch` →
+  `wasPinch()`. Verified on the device (debug broadcast exercising the same native call as real
+  touch): spread `PINCH scale=2.667` enlarged the text (page 3/10 → 3/11, `58-…after-pinch-out.png`),
+  pinch-in `PINCH scale=0.333` shrank it again (`59-…after-pinch-in.png`), and a rotation gesture is
+  rejected (`two-finger gesture not a pinch`). Debug broadcasts: `com.crosspoint.reader.PINCH --ef
+  scale 1.3` (direct scale) and `com.crosspoint.reader.PINCH_POINTS` (s1x,s1y,s2x,s2y,e1x,e1y,e2x,e2y).
+  A real two-finger MotionEvent was not driven from adb (no multi-touch injection without root).
+* **Power key**: Android's window manager normally intercepts `KEYCODE_POWER` before apps see it;
+  if a ROM/build does deliver it, `NativeBridge.onKeyEvent` now forwards it as the firmware's
+  `BTN_POWER`, so the firmware's power-button settings (sleep, double-press frontlight, page turn)
+  would apply unchanged.
 * Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
   Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
   `ReaderUtils::detectPageTurn` do the rest).

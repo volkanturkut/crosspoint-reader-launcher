@@ -103,6 +103,20 @@ final class NativeBridge {
         if (started) nativeTouch(action, nx, ny);
     }
 
+    /**
+     * A two-finger pinch: the two contacts' start and end positions, normalised
+     * on the logical frame. Classified natively with the SDK's classifyPinch.
+     */
+    static void postPinch(float s1x, float s1y, float s2x, float s2y,
+                          float e1x, float e1y, float e2x, float e2y) {
+        if (started) nativePinch(s1x, s1y, s2x, s2y, e1x, e1y, e2x, e2y);
+    }
+
+    /** Debug builds only: inject a pinch scale (<1 in, >1 out) to test the font-size step. */
+    static void injectPinch(float scale) {
+        if (started) nativePinchInject(scale);
+    }
+
     /** Ask the firmware to rescan the books folder (after an import). */
     static void rescan() {
         if (started) nativeRescan();
@@ -152,6 +166,13 @@ final class NativeBridge {
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 postKey(KEY_RIGHT, down);
                 return true;
+            // Power key: Android normally intercepts it in the window manager and
+            // never delivers it to apps; if a ROM/build does pass it through, the
+            // firmware's power-button settings (sleep, double press frontlight,
+            // page turn) apply exactly as on the device.
+            case KeyEvent.KEYCODE_POWER:
+                postKey(KEY_POWER, down);
+                return true;
             default:
                 return false;
         }
@@ -188,6 +209,9 @@ final class NativeBridge {
     private static native void nativePostKey(int key, boolean down);
     private static native boolean nativeCopyFrame(Bitmap bitmap);
     private static native void nativeTouch(int action, float nx, float ny);
+    private static native void nativePinch(float s1x, float s1y, float s2x, float s2y,
+                                           float e1x, float e1y, float e2x, float e2y);
+    private static native void nativePinchInject(float scale);
     private static native void nativeRescan();
     private static native void nativeSetBattery(int percent);
 }

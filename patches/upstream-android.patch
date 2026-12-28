@@ -251,6 +251,51 @@ index 7e644cf..410f63c 100644
  
    // Performance monitoring
    unsigned long lastHandleClientTime = 0;
+diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reader/EpubReaderActivity.cpp
+index 961298d..cc087e7 100644
+--- a/src/activities/reader/EpubReaderActivity.cpp
++++ b/src/activities/reader/EpubReaderActivity.cpp
+@@ -1068,11 +1068,15 @@ void EpubReaderActivity::loop() {
+     }
+   }
+ 
+-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
++#if FREEINK_DEVICE_METALIO_EINK4_PLUS || CROSSPOINT_ANDROID
+   // Two-finger pinch steps the font size: spread apart = larger, pinch in = smaller.
+-  // Metalio E-Ink4-Plus only until the other multi-touch boards are tested.
++  // Metalio E-Ink4-Plus (and Android, whose host supplies multi-touch and
++  // classifies the gesture with the SDK's classifyPinch).
+   float pinchScale = 1.0f;
+-  if (!atEndOfBook && SETTINGS.touchReaderControls && BoardConfig::isMetalioEInk4Plus() &&
++  if (!atEndOfBook && SETTINGS.touchReaderControls &&
++#if !CROSSPOINT_ANDROID
++      BoardConfig::isMetalioEInk4Plus() &&
++#endif
+       mappedInput.wasPinch(pinchScale)) {
+     stepFontSize(pinchScale > 1.0f ? 1 : -1);
+     return;
+@@ -3021,7 +3025,7 @@ void EpubReaderActivity::applyTextSettingLive() {
+   requestUpdate();
+ }
+ 
+-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
++#if FREEINK_DEVICE_METALIO_EINK4_PLUS || CROSSPOINT_ANDROID
+ // One step through the point sizes the active family ships, clamped at both ends.
+ void EpubReaderActivity::stepFontSize(const int direction) {
+   const auto sizes = readerFontPointSizes(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName);
+diff --git a/src/activities/reader/EpubReaderActivity.h b/src/activities/reader/EpubReaderActivity.h
+index 49f0239..6e884a0 100644
+--- a/src/activities/reader/EpubReaderActivity.h
++++ b/src/activities/reader/EpubReaderActivity.h
+@@ -251,7 +251,7 @@ class EpubReaderActivity final : public ReaderActivity {
+   void showTextRowPopup(int row);
+   // Persist + re-paginate + re-render under the open panel (live preview).
+   void applyTextSettingLive();
+-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
++#if FREEINK_DEVICE_METALIO_EINK4_PLUS || CROSSPOINT_ANDROID
+   void stepFontSize(int direction);
+ #endif
+   void paintOverlayPopup();
 diff --git a/src/activities/settings/OtaUpdateActivity.cpp b/src/activities/settings/OtaUpdateActivity.cpp
 index a348bef..42e9bc4 100644
 --- a/src/activities/settings/OtaUpdateActivity.cpp

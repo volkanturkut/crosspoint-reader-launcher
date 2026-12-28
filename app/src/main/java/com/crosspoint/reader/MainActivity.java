@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
         BleBridge.init(this);
         requestBlePermissionsIfNeeded();
         registerScreenReceiver();
+        registerDebugPinchInjector();
         startBatteryUpdates();
         NativeBridge.start(this);
         requestHomeRoleIfNeeded();
@@ -107,6 +108,40 @@ public class MainActivity extends Activity {
         keepAwake = on;
         MainActivity a = instance;
         if (a != null) a.runOnUiThread(a::applyKeepAwake);
+    }
+
+    /**
+     * Debug builds only: lets a host inject a pinch scale so the reader's
+     * font-size step can be tested without a two-finger touch:
+     *   adb shell am broadcast -a com.crosspoint.reader.PINCH --ef scale 1.3
+     */
+    private void registerDebugPinchInjector() {
+        try {
+            if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
+            BroadcastReceiver pinch = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    if ("com.crosspoint.reader.PINCH_POINTS".equals(intent.getAction())) {
+                        // Two contacts' start/end points (normalised on the frame):
+                        // exercises the native classifyPinch() used by real multi-touch.
+                        NativeBridge.postPinch(intent.getFloatExtra("s1x", 0), intent.getFloatExtra("s1y", 0),
+                                intent.getFloatExtra("s2x", 0), intent.getFloatExtra("s2y", 0),
+                                intent.getFloatExtra("e1x", 0), intent.getFloatExtra("e1y", 0),
+                                intent.getFloatExtra("e2x", 0), intent.getFloatExtra("e2y", 0));
+                        return;
+                    }
+                    if (!intent.hasExtra("scale")) return;
+                    float scale = intent.getFloatExtra("scale", 1f);
+                    Log.i(TAG, "debug pinch inject scale=" + scale);
+                    NativeBridge.injectPinch(scale);
+                }
+            };
+            IntentFilter pf = new IntentFilter("com.crosspoint.reader.PINCH");
+            pf.addAction("com.crosspoint.reader.PINCH_POINTS");
+            registerReceiver(pinch, pf, Context.RECEIVER_EXPORTED);
+        } catch (Throwable t) {
+            Log.w(TAG, "pinch injector registration failed", t);
+        }
     }
 
     private void registerScreenReceiver() {
@@ -298,26 +333,104 @@ public class MainActivity extends Activity {
             // filtering hides the 1.2-2.25x upscaling of the 480px-wide frame.
             paint.setFilterBitmap(true);
             paint.setAntiAlias(false);
-            setOnTouchListener((v, ev) -> {
-                // Forward the full gesture (down / move / up / cancel) to the firmware,
-                // normalised on the logical frame (portrait or landscape) so it maps
-                // onto the firmware's panel coordinates whatever the reader orientation.
-                final int action = ev.getActionMasked();
-                int nativeAction = -1;
-                if (action == MotionEvent.ACTION_DOWN) nativeAction = NativeBridge.TOUCH_DOWN;
-                else if (action == MotionEvent.ACTION_MOVE) nativeAction = NativeBridge.TOUCH_MOVE;
-                else if (action == MotionEvent.ACTION_UP) nativeAction = NativeBridge.TOUCH_UP;
-                else if (action == MotionEvent.ACTION_CANCEL) nativeAction = NativeBridge.TOUCH_CANCEL;
-                if (nativeAction < 0) return true;
-                float[] pt = {ev.getX(), ev.getY()};
-                touchMatrix.mapPoints(pt);
-                float x = (pt[0] - dst.left) / Math.max(1, dst.width());
-                float y = (pt[1] - dst.top) / Math.max(1, dst.height());
-                x = Math.max(0f, Math.min(1f, x));
-                y = Math.max(0f, Math.min(1f, y));
-                NativeBridge.postTouch(nativeAction, x, y);
-                return true;
-            });
+            setOnTouchListener((v, ev) -> onReaderTouch(ev));
+        }
+
+        // ---- touch & two-finger pinch -------------------------------------------
+        // Single-finger gestures are forwarded as one contact. When a second finger
+        // lands, the firmware's single-contact state is cancelled and the two
+        // contacts are tracked; on release nativePinch() classifies the gesture
+        // (SDK classifyPinch) and the reader steps the font size up/down.
+        private boolean pinching = false;
+        private final float[] pinchStart = new float[4];  // x1,y1,x2,y2 normalised on the frame
+        private final float[] pinchLast = new float[4];
+        private final float[] tmpNorm = new float[2];
+
+        /** View coordinates of pointer `index` mapped to the logical frame, normalised 0..1. */
+        private void toFrame(MotionEvent ev, int index, float[] out) {
+            float[] pt = {ev.getX(index), ev.getY(index)};
+            touchMatrix.mapPoints(pt);
+            float x = (pt[0] - dst.left) / Math.max(1, dst.width());
+            float y = (pt[1] - dst.top) / Math.max(1, dst.height());
+            out[0] = Math.max(0f, Math.min(1f, x));
+            out[1] = Math.max(0f, Math.min(1f, y));
+        }
+
+        private void postContact(int nativeAction) {
+            NativeBridge.postTouch(nativeAction, tmpNorm[0], tmpNorm[1]);
+        }
+
+        private boolean onReaderTouch(MotionEvent ev) {
+            final int action = ev.getActionMasked();
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    pinching = false;
+                    toFrame(ev, 0, tmpNorm);
+                    postContact(NativeBridge.TOUCH_DOWN);
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (!pinching && ev.getPointerCount() == 2) {
+                        pinching = true;
+                        // Cancel the single contact so pointer 0's movement is not
+                        // taken as a swipe / long press / tap by the firmware.
+                        toFrame(ev, 0, tmpNorm);
+                        postContact(NativeBridge.TOUCH_CANCEL);
+                        toFrame(ev, 0, tmpNorm);
+                        pinchStart[0] = tmpNorm[0];
+                        pinchStart[1] = tmpNorm[1];
+                        toFrame(ev, 1, tmpNorm);
+                        pinchStart[2] = tmpNorm[0];
+                        pinchStart[3] = tmpNorm[1];
+                        System.arraycopy(pinchStart, 0, pinchLast, 0, 4);
+                    }
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (pinching) {
+                        if (ev.getPointerCount() >= 2) {
+                            toFrame(ev, 0, tmpNorm);
+                            pinchLast[0] = tmpNorm[0];
+                            pinchLast[1] = tmpNorm[1];
+                            toFrame(ev, 1, tmpNorm);
+                            pinchLast[2] = tmpNorm[0];
+                            pinchLast[3] = tmpNorm[1];
+                        }
+                        return true;
+                    }
+                    toFrame(ev, 0, tmpNorm);
+                    postContact(NativeBridge.TOUCH_MOVE);
+                    return true;
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (pinching && ev.getPointerCount() == 2) {
+                        // Record both contacts at release: the one lifting (actionIndex)
+                        // and the one staying down (the other index).
+                        final int up = ev.getActionIndex();
+                        final int stay = up == 0 ? 1 : 0;
+                        toFrame(ev, up, tmpNorm);
+                        pinchLast[0] = tmpNorm[0];
+                        pinchLast[1] = tmpNorm[1];
+                        toFrame(ev, stay, tmpNorm);
+                        pinchLast[2] = tmpNorm[0];
+                        pinchLast[3] = tmpNorm[1];
+                        NativeBridge.postPinch(pinchStart[0], pinchStart[1], pinchStart[2], pinchStart[3],
+                                pinchLast[0], pinchLast[1], pinchLast[2], pinchLast[3]);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (pinching) {
+                        pinching = false;  // end of the two-finger gesture: no tap/swipe
+                        return true;
+                    }
+                    toFrame(ev, 0, tmpNorm);
+                    postContact(NativeBridge.TOUCH_UP);
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    pinching = false;
+                    toFrame(ev, 0, tmpNorm);
+                    postContact(NativeBridge.TOUCH_CANCEL);
+                    return true;
+                default:
+                    return true;
+            }
         }
 
         /** Fits the logical frame into the view and sets the rotation for landscape modes. */

@@ -236,3 +236,18 @@ bool HalGPIO::wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEn
   nyEnd = swipeEndY_;
   return true;
 }
+
+void HalGPIO::postPinch(const float scale) {
+  std::lock_guard<std::mutex> lock(g_inputMutex);
+  pinchPending_ = true;
+  pinchScale_ = scale;
+  activity_ = true;
+}
+
+bool HalGPIO::wasPinch(float& scale) const {
+  std::lock_guard<std::mutex> lock(g_inputMutex);
+  if (!pinchPending_) return false;
+  pinchPending_ = false;
+  scale = pinchScale_;
+  return true;
+}
