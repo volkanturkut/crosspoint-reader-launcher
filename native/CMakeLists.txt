@@ -222,6 +222,7 @@ add_library(crosspoint SHARED
   hal/HalSystem.cpp
   hal/HalTiltSensor.cpp
   hal/HalFrontlight.cpp
+  hal/HalHaptics.cpp
   # Upstream firmware UI and services
   ${APP_SOURCES}
   ${BLETURNER_SOURCES}

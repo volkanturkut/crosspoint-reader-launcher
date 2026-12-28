@@ -40,13 +40,15 @@ public class MainActivity extends Activity {
     ReaderView readerView;
     final Handler mainHandler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver batteryReceiver;
+    private BroadcastReceiver screenReceiver;
+    private static volatile boolean keepAwake = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         instance = this;
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        applyKeepAwake();
         readerView = new ReaderView(this);
         setContentView(readerView);
         hideSystemBars();
@@ -57,10 +59,47 @@ public class MainActivity extends Activity {
         WifiBridge.init(this);
         ImuBridge.init(this);
         BrightnessBridge.init(this);
+        HapticBridge.init(this);
+        registerScreenReceiver();
         startBatteryUpdates();
         NativeBridge.start(this);
         requestHomeRoleIfNeeded();
         handleIntent(getIntent());
+    }
+
+    // ------------------------------------------------------------ sleep / screen
+    /**
+     * The firmware's auto-sleep (Settings -> System -> Sleep Timeout) asks for
+     * the screen to go off via setKeepAwakeStatic(false); Android's own display
+     * timeout then turns the panel off. Any later touch/key or the power button
+     * wakes the screen and the firmware resumes.
+     */
+    private void applyKeepAwake() {
+        if (getWindow() == null) return;
+        if (keepAwake) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    public static void setKeepAwakeStatic(boolean on) {
+        keepAwake = on;
+        MainActivity a = instance;
+        if (a != null) a.runOnUiThread(a::applyKeepAwake);
+    }
+
+    private void registerScreenReceiver() {
+        screenReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                final boolean on = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
+                NativeBridge.nativeScreenState(on);
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
+        registerReceiver(screenReceiver, f);
     }
 
     // ------------------------------------------------------------ battery
@@ -157,6 +196,14 @@ public class MainActivity extends Activity {
                 Log.w(TAG, "battery receiver unregister failed", e);
             }
             batteryReceiver = null;
+        }
+        if (screenReceiver != null) {
+            try {
+                unregisterReceiver(screenReceiver);
+            } catch (Exception e) {
+                Log.w(TAG, "screen receiver unregister failed", e);
+            }
+            screenReceiver = null;
         }
         if (instance == this) instance = null;
         super.onDestroy();

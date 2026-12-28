@@ -174,6 +174,9 @@ void initImuBridgeJni(JNIEnv* env);
 // hal/HalFrontlight.cpp: JavaVM and JNI hooks for BrightnessBridge.java.
 void setBrightnessBridgeVm(void* vm);
 void initBrightnessBridgeJni(void* env);
+// hal/HalHaptics.cpp: JavaVM and JNI hooks for HapticBridge.java (vibrator).
+void setHapticBridgeVm(void* vm);
+void initHapticBridgeJni(void* env);
 // src/content_crypto_android.cpp: JavaVM and JNI hooks for CryptoBridge.java (LCP).
 namespace freeink {
 namespace content {
@@ -214,6 +217,11 @@ enum AndroidKey : uint8_t {
 JavaVM* g_vm = nullptr;
 jclass g_activityClass = nullptr;
 jmethodID g_postFrameReady = nullptr;
+jmethodID g_setKeepAwake = nullptr;
+
+// Android display state (ACTION_SCREEN_OFF / ACTION_SCREEN_ON).
+std::atomic<bool> g_screenOn{true};
+std::atomic<bool> g_wakeRequested{false};
 
 void callStaticVoid(jmethodID mid) {
   if (!g_vm || !g_activityClass || !mid) return;
@@ -224,6 +232,22 @@ void callStaticVoid(jmethodID mid) {
     detach = true;
   }
   env->CallStaticVoidMethod(g_activityClass, mid);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (detach) g_vm->DetachCurrentThread();
+}
+
+// MainActivity.setKeepAwakeStatic(boolean): keeps the phone screen on while the
+// firmware is awake; false lets Android's display timeout turn the panel off.
+// firmware is awake; false lets Android's display timeout turn the panel off.
+void setHostKeepAwake(const bool on) {
+  if (!g_vm || !g_activityClass || !g_setKeepAwake) return;
+  JNIEnv* env = nullptr;
+  bool detach = false;
+  if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+    if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+    detach = true;
+  }
+  env->CallStaticVoidMethod(g_activityClass, g_setKeepAwake, on ? JNI_TRUE : JNI_FALSE);
   if (env->ExceptionCheck()) env->ExceptionClear();
   if (detach) g_vm->DetachCurrentThread();
 }
@@ -334,13 +358,63 @@ void drainAndroidInput() {
   }
 }
 
+// Sleep: mirrors upstream main.cpp's timeout. While the phone display is off
+// the firmware loop idles; the sleep timeout renders the firmware's sleep
+// screen and lets Android's own display timeout turn the panel off.
+unsigned long g_lastActivityMs = 0;
+bool g_sleepScreenShown = false;
+
+void wakeFromScreenOff() {
+  g_sleepScreenShown = false;
+  g_lastActivityMs = millis();
+  setHostKeepAwake(true);
+  // Show Home again; the reader saves progress continuously.
+  activityManager.goHome(HomeMenuItem::NONE, false);
+  LOG_INF("SLP", "Woke up from screen off");
+}
+
 void firmwareLoopOnce() {
+  if (!g_screenOn.load()) {
+    if (g_wakeRequested.exchange(false)) {
+      g_screenOn = true;
+      wakeFromScreenOff();
+    } else {
+      delay(100);
+      return;
+    }
+  }
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   // mappedInputManager.update() polls the input HAL and resets per-frame state,
   // so key events are posted before it; touch events are already queued in the
   // HAL from the Android UI thread.
   drainAndroidInput();
   mappedInputManager.update();
+  // Any physical/touch activity (or a screen change that is not the sleep
+  // screen itself) resets the sleep timer and re-arms keep-awake.
+  static uint32_t lastVisit = 0;
+  const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity();
+  const uint32_t visit = activityManager.visit();
+  const bool visitChanged = visit != lastVisit;
+  lastVisit = visit;
+  if (userInput || (visitChanged && !g_sleepScreenShown)) {
+    g_lastActivityMs = millis();
+    if (g_sleepScreenShown) {
+      g_sleepScreenShown = false;
+      setHostKeepAwake(true);
+      // Touching the sleep screen wakes the reader (a real device wakes on its
+      // power button; here any contact leaves the sleep screen for Home).
+      if (userInput) activityManager.goHome(HomeMenuItem::NONE, false);
+    }
+  }
+  const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
+  if (!g_sleepScreenShown && sleepTimeoutMs > 0 && millis() - g_lastActivityMs >= sleepTimeoutMs &&
+      !activityManager.preventAutoSleep()) {
+    LOG_INF("SLP", "Auto-sleep after %lu ms of inactivity", sleepTimeoutMs);
+    g_sleepScreenShown = true;
+    g_lastActivityMs = millis();
+    activityManager.goToSleep(true);  // renders the firmware sleep screen (cover / last page)
+    setHostKeepAwake(false);          // Android's display timeout turns the screen off
+  }
   bleturner::Scene scene{};
   scene.where = bleturner::Where::Elsewhere;
   scene.visit = activityManager.visit();
@@ -397,6 +471,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   setTlsBridgeVm(vm);
   setImuBridgeVm(vm);
   setBrightnessBridgeVm(vm);
+  setHapticBridgeVm(vm);
   freeink::content::setCryptoBridgeVm(vm);
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -404,6 +479,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   initTlsBridgeJni(env);
   initImuBridgeJni(env);
   initBrightnessBridgeJni(env);
+  initHapticBridgeJni(env);
   freeink::content::initCryptoBridgeJni(env);
   jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
   if (local) {
@@ -411,8 +487,19 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     env->DeleteLocalRef(local);
     g_postFrameReady = env->GetStaticMethodID(g_activityClass, "postFrameReadyStatic", "()V");
     if (env->ExceptionCheck()) env->ExceptionClear();
+    g_setKeepAwake = env->GetStaticMethodID(g_activityClass, "setKeepAwakeStatic", "(Z)V");
+    if (env->ExceptionCheck()) env->ExceptionClear();
   }
   return JNI_VERSION_1_6;
+}
+
+// Android display off/on: the loop stops rendering while off and wakes to Home.
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetScreenOn(JNIEnv*, jclass, jboolean on) {
+  if (on) {
+    g_wakeRequested = true;
+  } else {
+    g_screenOn = false;
+  }
 }
 
 JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeStart(JNIEnv* env, jclass, jstring filesDir,

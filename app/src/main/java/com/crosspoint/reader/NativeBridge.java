@@ -151,6 +151,12 @@ final class NativeBridge {
         }
     }
 
+    /** Android display turned off / on (ACTION_SCREEN_OFF / ACTION_SCREEN_ON). */
+    static void nativeScreenState(boolean on) {
+        if (started) nativeSetScreenOn(on);
+    }
+
+    private static native void nativeSetScreenOn(boolean on);
     private static native void nativeSetScreenMetrics(int w, int h);
     private static native int nativeFrameWidth();
     private static native int nativeFrameHeight();

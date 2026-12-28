@@ -22,8 +22,10 @@
 typedef bool boolean;
 
 // ---------------------------------------------------------------- time
-uint32_t millis();
-uint32_t micros();
+// Arduino's millis()/micros() return unsigned long; the firmware logs them with
+// %lu, so the type must be LP64-sized on aarch64 (uint32_t printed garbage).
+unsigned long millis();
+unsigned long micros();
 void delay(uint32_t ms);
 void delayMicroseconds(uint32_t us);
 void yield();

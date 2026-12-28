@@ -26,8 +26,8 @@ static uint64_t startNs() {
   return v;
 }
 
-uint32_t millis() { return static_cast<uint32_t>((nowNs() - startNs()) / 1000000ull); }
-uint32_t micros() { return static_cast<uint32_t>((nowNs() - startNs()) / 1000ull); }
+unsigned long millis() { return static_cast<unsigned long>((nowNs() - startNs()) / 1000000ull); }
+unsigned long micros() { return static_cast<unsigned long>((nowNs() - startNs()) / 1000ull); }
 
 void delay(uint32_t ms) {
   if (ms == 0) return;
