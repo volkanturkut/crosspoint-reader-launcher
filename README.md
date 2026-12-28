@@ -165,13 +165,19 @@ headers (`scripts/build_html.py`) during configure.
   * The firmware's hot-spot file transfers, WebDAV, settings API and the WebSocket fast upload work
     in both modes.
 * Calibre Wireless: Home → File Transfer → Calibre Wireless → pick the network → the screen shows
-  the setup instructions and status. In Calibre, with the CrossPoint Reader device plugin installed
-  (https://github.com/crosspoint-reader/calibre-plugins) and "Send to device", the plugin's own
-  `discover_device()` finds the phone by broadcasting `hello` to UDP 8134 (the firmware answers
-  `crosspoint (on crosspoint);8081`, the real WebSocket port) and uploads over the WebSocket fast
-  upload path. Verified on the phone with the plugin's unmodified `crosspoint_reader/ws_client.py`:
-  discovery in 0.04 s, a 3.1 MB EPUB in 0.68 s (4706 KB/s) with the screen showing
-  `Received: <name>`.
+  the setup instructions and status. Calibre on the PC (tested with Calibre 9.20 + CrossPoint Reader
+  plugin v0.2.10, https://github.com/crosspoint-reader/calibre-plugins) auto-discovers the phone
+  over UDP 8134 (`crosspoint (on crosspoint);8081`) and shows "Connected CrossPoint Reader".
+  **One plugin patch is needed for Android**: upstream `_http_base()` assumes the firmware's HTTP API
+  is on port 80 (`http://<host>/api/files`, `/mkdir`, `/delete`, `/download`, `/api/status`); on
+  Android it runs on 8080. `tools/patch_calibre_plugin.py <plugin.zip>` rewrites it to use
+  `ws_port - 1` (the firmware's HTTP+1 rule) and teaches the optimizer the `xteink_x4_pro` board
+  name. Verified through the real Calibre GUI: "Send to device" on *Alice's Adventures in Wonderland*
+  created `/Carroll, Lewis/` over HTTP (`mkdir`) and uploaded the 189,305-byte EPUB over WebSocket
+  (`WS/DBG: Upload complete: … (189305 bytes in 107 ms, 1727.7 KB/s)`), the phone's Calibre screen
+  showed `Receiving: Alice's Adventures in Wonderland…`, Calibre's Device view listed all 8 books on
+  the phone ("Connected CrossPoint Reader [8 books]") with the sent book green-checked "In Library".
+  Screenshots 52–55.
 
 ## Diagnostics
 
@@ -224,9 +230,10 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   `/storage/emulated/0/CrossPoint`; while the grant is missing the firmware keeps using the
   app-private dir as before. File Transfer (web UI/WebDAV), Calibre and adb keep working on the
   new path.
-* Calibre Wireless works with the CrossPoint device plugin over its own UDP 8134 discovery +
-  WebSocket upload (verified with the plugin's `ws_client.py`). Calibre itself was not installed on
-  the test PC, so the plugin was exercised directly rather than through the Calibre GUI.
+* Calibre Wireless: works end to end through the Calibre GUI (Calibre 9.20, CrossPoint Reader
+  plugin v0.2.10, "Send to device" verified; see "Using it with books"). The upstream plugin assumes
+  HTTP port 80; `tools/patch_calibre_plugin.py` adapts it to the 8080/8081 Android ports (the
+  upstream repo should get the same HTTP+1 fix).
 * BLE page turner: implemented for Android as a BLE HID-over-GATT central (`BleBridge.java`:
   `BluetoothLeScanner` scan, `BluetoothGatt` connect, HID service 0x1812 discovery, Report/Report
   Map/Protocol Mode, CCCD notifications, report-map usage-page parsing; `native/src/ble_radio_android.cpp`
