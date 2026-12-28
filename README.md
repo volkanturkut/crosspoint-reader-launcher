@@ -42,15 +42,42 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
   * **Vector fonts** (`CROSSPOINT_VECTOR_FONTS`): the SDK's FreeInkFont engine (FreeType +
     stb_truetype) is compiled in; `.ttf`/`.otf` files in `/fonts` are listed under Text settings →
     Reader Font Family and rendered at any point size (built-in Noto Sans / Ubuntu fonts remain).
-  * **Page prerendering** (`PRERENDER_BUILT`): while a page is on screen the neighbouring page is
-    rendered into the extra grayscale planes, so a page turn just copies it out.
+  * **Page prerendering** (`PRERENDER_BUILT`): the strip grayscale upload path is implemented
+    (`writeGrayscalePlaneStrip` fills the LSB/MSB planes; `displayGrayBuffer` presents first, then
+    runs the prerender hook), so logcat shows `Prerendered page N` and
+    `Page render (tiled async, prerendered)`; a page turn is a copy, no layout.
   * Full-height grayscale planes via `BOARD_HAS_PSRAM` instead of 80-row strips.
-  * Touch first: the Android host supplies the touch input and there are no physical buttons, so
-    the X4's ADC-ladder button layout was never used anyway.
-  * The profile's own frontlight/RTC/IMU drivers are ESP32 I2C/GPIO code that never runs on
-    Android: `native/hal/` still provides the clock (`HalClock`), battery (`HalPowerManager`) and
-    gyroscope tilt (`HalTiltSensor`), and `HalFrontlight::present()` stays false (no front light).
-  * `GET /api/status` now reports `"device":"xteink_x4_pro"`, `"embeddedFonts":true`.
+  * **16-level gray UI** (`CROSSPOINT_GRAY_UI=1`, the Metalio E-Ink4-Plus feature): every
+    non-reader screen is composed by the firmware as an anti-aliased packed 4-bit frame
+    (`HalDisplay::displayGray16Image`); `nativeCopyFrame` expands it to 16 true shades in the
+    RGB565 frame. Text edges, icons and corners are smooth instead of 4-level.
+  * **Scaled touch UI** (`CROSSPOINT_UI_SCALE=1`, `CROSSPOINT_HIRES_UI_ICONS=1`): the profile's
+    `uiScale` 1.2 enlarges every layout/text/icon by 20 % and uses the hi-res icon artwork.
+  * **Frontlight = phone display** (`HalFrontlight` is real: `present()` and
+    `hasColorTemperature()` are true): the firmware's Brightness slider drives the window's screen
+    brightness override (1-100 % -> 0.02-1.0; light off = system brightness), and the Warmth slider
+    drives an amber colour-matrix filter applied over the rendered page (0 = neutral, 100 = strong).
+    Control-centre panel (tap the status-band / swipe down from the top), reader menu, Settings,
+    Edge Swipes for Light, About and the plugin light service all work.
+  * **Panel sized to the device**: at startup `MainActivity` passes the screen size; portrait
+    logical width stays 480 and the height follows the screen aspect (Galaxy A7 1080x2220 ->
+    480x984, physical 984x480), so the frame fills the panel with no letterbox bars and the
+    Reader shows more lines per page. `nativeFrameWidth/Height` and the tap mapping use the same
+    geometry.
+  * The profile's own I2C/GPIO frontlight/RTC/IMU drivers never run on Android; `native/hal/`
+    provides the clock (`HalClock`), battery (`HalPowerManager`), gyroscope tilt (`HalTiltSensor`)
+    and vibrator haptics (`HalHaptics` -> `HapticBridge.java`).
+  * **Sleep / wake**: the host loop runs upstream's `getSleepTimeoutMs()`; on timeout it calls
+    `activityManager.goToSleep(true)` (firmware sleep screen) and releases the screen wake flag so
+    Android's display timeout turns the panel off. `ACTION_SCREEN_OFF/ON` pause and resume the
+    firmware loop; waking returns to Home and re-arms keep-awake. Any touch resets the timer.
+  * `GET /api/status` reports `"device":"xteink_x4_pro"`, `"embeddedFonts":true`.
+* **LCP DRM** (`CryptoBridge.java` + `native/src/content_crypto_android.cpp`): upstream
+  `ContentProtection.cpp`, `BookKey.cpp`, the SDK's `ProtectedBook`/`Zip`/`LcpLicense` are compiled;
+  `freeink::content::Crypto` runs on Android JCA/Conscrypt (AES-CBC/GCM, SHA-1/256, HKDF, raw RSA,
+  X25519) instead of wolfSSL. The web plugin crypto API was exercised against it on device
+  (`sha256("abc")`, AES-CBC encrypt/decrypt round-trip). Device-key enrollment (`lcpdevice`) still
+  needs upstream's CI-injected release key, so only passphrase/LCPL unlocks can work there.
 * Version string `2.1.0-android`.
 * SD fonts from `/fonts` (`.ttf`, `.otf`, `.cpfont`) are discovered by the firmware's font registry;
   `/fonts` and `/dictionaries` are created at boot so files can be pushed with `adb push`.
