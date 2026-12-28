@@ -471,17 +471,76 @@ constexpr uint16_t kShadeLight = gray565(168);
 constexpr uint16_t kShadeWhite = gray565(255);
 }  // namespace
 
+// The portrait frame the host shows is the physical landscape panel rotated 90
+// degrees counter-clockwise: portrait width = panel height, portrait height =
+// panel width. The panel itself is sized to the phone's aspect ratio at startup.
+JNIEXPORT jint JNICALL Java_com_crosspoint_reader_NativeBridge_nativeFrameWidth(JNIEnv*, jclass) {
+  return display.getDisplayHeight();
+}
+JNIEXPORT jint JNICALL Java_com_crosspoint_reader_NativeBridge_nativeFrameHeight(JNIEnv*, jclass) {
+  return display.getDisplayWidth();
+}
+
+// Sizes the logical panel to the phone screen: portrait logical width stays
+// 480 (the firmware's layout width) and the height grows to the screen's
+// aspect ratio, rounded up to a multiple of 8 so the physical landscape width
+// is byte aligned. A7 (1080x2220) -> portrait 480x984, physical 984x480.
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetScreenMetrics(JNIEnv*, jclass, jint w,
+                                                                                      jint h) {
+  if (w <= 0 || h <= 0) return;
+  if (h > w) {
+    int portraitH = static_cast<int>((480.0 * h / w) + 0.5);
+    portraitH = (portraitH + 4) / 8 * 8;
+    if (portraitH < 480) portraitH = 480;
+    if (portraitH > 2000) portraitH = 2000;
+    display.configure(static_cast<uint16_t>(portraitH), 480);
+  } else {
+    // Landscape tablet: keep the 800x480 panel orientation, grow the width.
+    int landscapeW = static_cast<int>((800.0 * w / h) + 0.5);
+    landscapeW = (landscapeW + 4) / 8 * 8;
+    if (landscapeW < 800) landscapeW = 800;
+    if (landscapeW > 2000) landscapeW = 2000;
+    display.configure(static_cast<uint16_t>(landscapeW), 480);
+  }
+  __android_log_print(ANDROID_LOG_INFO, "CrossPoint", "panel %ux%u physical (portrait frame %ux%u) for screen %dx%d",
+                      static_cast<unsigned>(display.getDisplayWidth()), static_cast<unsigned>(display.getDisplayHeight()),
+                      static_cast<unsigned>(display.getDisplayHeight()), static_cast<unsigned>(display.getDisplayWidth()),
+                      w, h);
+}
+
 JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeCopyFrame(JNIEnv* env, jclass, jobject bitmap) {
   AndroidBitmapInfo info;
   const int rc = AndroidBitmap_getInfo(env, bitmap, &info);
   if (rc != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
-  if (info.format != ANDROID_BITMAP_FORMAT_RGB_565 || info.width != HalDisplay::DISPLAY_HEIGHT ||
-      info.height != HalDisplay::DISPLAY_WIDTH)
-    return JNI_FALSE;
+  const int W = display.getDisplayWidth();   // physical landscape width
+  const int H = display.getDisplayHeight();  // physical landscape height
+  const int WB = display.getDisplayWidthBytes();
+  if (info.format != ANDROID_BITMAP_FORMAT_RGB_565 || info.width != H || info.height != W) return JNI_FALSE;
   void* pixels = nullptr;
   if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
   const uint8_t* fb = display.getFrameBuffer();
   const bool inverted = display.isInverted();
+  // 16-level gray UI frame (packed 4 bits per pixel, high nibble = left pixel,
+  // 0 = paper .. 15 = ink). The firmware already applied night-mode inversion
+  // while composing, so the nibbles are presented as they are.
+  if (display.gray16FrameActive() && display.gray16Frame()) {
+    const uint8_t* g16 = display.gray16Frame();
+    if ((W & 1) == 0) {
+      for (int outY = 0; outY < W; outY++) {
+        auto* row = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(pixels) + outY * info.stride);
+        const int inX = outY;
+        for (int outX = 0; outX < H; outX++) {
+          const int inY = H - 1 - outX;
+          const uint32_t p = static_cast<uint32_t>(inY) * W + inX;
+          const uint8_t byte = g16[p >> 1];
+          const int level = (p & 1) ? (byte & 0x0F) : (byte >> 4);
+          row[outX] = gray565(static_cast<uint8_t>((255 * (15 - level) + 7) / 15));
+        }
+      }
+      AndroidBitmap_unlockPixels(env, bitmap);
+      return JNI_TRUE;
+    }
+  }
   // When the last display refresh was a grayscale overlay, the firmware handed
   // us the BW base + LSB/MSB mask planes; composite them into 4 shades
   // (black / dark / light / white) so anti-aliased text and grayscale images
@@ -491,11 +550,8 @@ JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeCopyFra
   const uint8_t* lsb = gray ? display.grayLsb() : nullptr;
   const uint8_t* msb = gray ? display.grayMsb() : nullptr;
   if (base) {
-    // Rotate 90 degrees counter-clockwise: 800x480 landscape framebuffer ->
-    // 480x800 portrait bitmap (the same mapping the SDK's PBM writer uses).
-    constexpr int W = HalDisplay::DISPLAY_WIDTH;   // 800
-    constexpr int H = HalDisplay::DISPLAY_HEIGHT;  // 480
-    constexpr int WB = HalDisplay::DISPLAY_WIDTH_BYTES;
+    // Rotate 90 degrees counter-clockwise: landscape framebuffer -> portrait
+    // bitmap (the same mapping the SDK's PBM writer uses).
     for (int outY = 0; outY < W; outY++) {
       auto* row = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(pixels) + outY * info.stride);
       const int inX = outY;

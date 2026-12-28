@@ -69,9 +69,12 @@ class HalDisplay {
 #endif
 
   static constexpr float UI_SCALE = 1.0f;
-  // Physical panel layout, matching the Xteink X4: 800x480 landscape, 1 bit per
-  // pixel, MSB = left pixel, 1 = white. GfxRenderer's default "Portrait"
-  // orientation exposes 480x800 logical coordinates and rotates into this.
+  // Default physical panel layout, matching the Xteink X4: 800x480 landscape,
+  // 1 bit per pixel, MSB = left pixel, 1 = white. GfxRenderer's default
+  // "Portrait" orientation exposes 480x800 logical coordinates and rotates into
+  // this. On Android the panel is sized to the phone's aspect ratio at startup
+  // (configure()): portrait logical width stays 480 and the height grows to
+  // fill the screen, so physical landscape = <portrait height> x 480.
   static constexpr uint16_t DISPLAY_WIDTH = 800;
   static constexpr uint16_t DISPLAY_HEIGHT = 480;
   static constexpr uint16_t DISPLAY_WIDTH_BYTES = DISPLAY_WIDTH / 8;
@@ -80,6 +83,9 @@ class HalDisplay {
   HalDisplay();
   ~HalDisplay();
 
+  // Sizes the physical (landscape) panel; reallocates the buffers. Must run
+  // before firmware setup (GfxRenderer::begin reads the dimensions).
+  void configure(uint16_t landscapeWidth, uint16_t landscapeHeight);
   void begin(bool seamless = false);
   void clearScreen(uint8_t color = 0xFF) const;
   void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -133,23 +139,38 @@ class HalDisplay {
   void setGlassFrame(const uint8_t*) {}
   void displayGrayBuffer(bool turnOffScreen = false);
   void displayGrayBuffer(bool turnOffScreen, void (*idleWork)(void* ctx), void* ctx) {
-    if (idleWork) idleWork(ctx);
     displayGrayBuffer(turnOffScreen);
+    // The picture is on screen already; render the next page's planes now
+    // (X4 Pro prerender). The idle work leaves the composite planes untouched.
+    if (idleWork) idleWork(ctx);
   }
   bool displayRetainedGrayscaleOverlay(uint16_t, uint16_t, uint16_t, uint16_t, bool) { return false; }
-  void writeGrayscalePlaneStrip(bool, const uint8_t*, uint16_t, uint16_t) {}
+  void writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* data, uint16_t yStart, uint16_t numRows);
+  void grayscaleRevert() { grayActive_ = false; }
+
+  // 16-level gray UI (the Metalio E-Ink4-Plus capability): the firmware composes
+  // a packed 4-bit-per-pixel frame (2 pixels per byte, high nibble = left pixel,
+  // 0 = paper .. 15 = ink). The Android host expands it into 16 true shades.
+  bool supportsGray16Image() const { return true; }
+  bool displayGray16Image(const uint8_t* levels, bool fast = false);
+  bool displayGray16ImageAsync(const uint8_t* levels, bool fast = false);
+  bool setGray16Levels(const uint8_t (*)[3]) { return false; }
+  bool getGray16Levels(uint8_t (*)[3]) const { return false; }
 
   // Android host accessors for the grayscale composite.
-  bool grayFrameActive() const { return grayActive_; }
+  bool grayFrameActive() const { return grayActive_ && !gray16Active_; }
   const uint8_t* grayBase() const { return bwBase_; }
   const uint8_t* grayLsb() const { return lsb_; }
   const uint8_t* grayMsb() const { return msb_; }
+  // 16-level frame (valid when gray16FrameActive()).
+  bool gray16FrameActive() const { return gray16Active_; }
+  const uint8_t* gray16Frame() const { return gray16_; }
 
   // Extra accessors the layout code expects from the SDK display object.
-  uint16_t getDisplayWidth() const { return DISPLAY_WIDTH; }
-  uint16_t getDisplayHeight() const { return DISPLAY_HEIGHT; }
-  uint16_t getDisplayWidthBytes() const { return DISPLAY_WIDTH_BYTES; }
-  uint32_t getBufferSize() const { return BUFFER_SIZE; }
+  uint16_t getDisplayWidth() const { return panelW_; }
+  uint16_t getDisplayHeight() const { return panelH_; }
+  uint16_t getDisplayWidthBytes() const { return panelWB_; }
+  uint32_t getBufferSize() const { return static_cast<uint32_t>(panelWB_) * panelH_; }
   const char* controllerName() const { return "android"; }
   const char* panelName() const { return "AMOLED-scaled"; }
 
@@ -164,7 +185,12 @@ class HalDisplay {
   uint8_t* bwBase_ = nullptr;  // BW base of the current grayscale overlay
   uint8_t* lsb_ = nullptr;     // LSB mask plane
   uint8_t* msb_ = nullptr;     // MSB mask plane
+  uint8_t* gray16_ = nullptr;  // packed 4-bit frame of the 16-level UI
+  uint16_t panelW_ = DISPLAY_WIDTH;
+  uint16_t panelH_ = DISPLAY_HEIGHT;
+  uint16_t panelWB_ = DISPLAY_WIDTH_BYTES;
   bool grayActive_ = false;    // last presentation was a grayscale composite
+  bool gray16Active_ = false;  // last presentation was a 16-level frame
   bool inverted_ = false;
   bool lent_ = false;
 };

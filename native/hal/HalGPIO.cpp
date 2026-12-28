@@ -1,5 +1,7 @@
 #include <HalGPIO.h>
 
+#include <HalDisplay.h>
+
 #include <cmath>
 #include <mutex>
 
@@ -7,8 +9,11 @@ HalGPIO gpio;
 
 namespace {
 std::mutex g_inputMutex;
-constexpr float kNativeW = 800.0f;
-constexpr float kNativeH = 480.0f;
+// Physical panel size, sized to the phone at startup (see HalDisplay::configure).
+inline float nativeW() { return static_cast<float>(display.getDisplayWidth()); }
+inline float nativeH() { return static_cast<float>(display.getDisplayHeight()); }
+#define kNativeW nativeW()
+#define kNativeH nativeH()
 inline bool bit(uint32_t mask, uint8_t i) { return (mask & (1u << i)) != 0; }
 inline float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 }  // namespace

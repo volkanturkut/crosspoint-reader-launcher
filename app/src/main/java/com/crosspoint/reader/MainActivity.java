@@ -216,7 +216,9 @@ public class MainActivity extends Activity {
         ReaderView(Context context) {
             super(context);
             setBackgroundColor(Color.WHITE);
-            paint.setFilterBitmap(false);
+            // The firmware panel is sized to this screen's aspect ratio; bilinear
+            // filtering hides the 1.2-2.25x upscaling of the 480px-wide frame.
+            paint.setFilterBitmap(true);
             paint.setAntiAlias(false);
             setOnTouchListener((v, ev) -> {
                 // Forward the full gesture (down / move / up / cancel) to the firmware,
@@ -241,12 +243,14 @@ public class MainActivity extends Activity {
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
-            // Fit 480x800 aspect into the screen, centred; spare rows stay white.
+            // Fit the firmware frame's aspect into the screen, centred (the frame
+            // was sized to this display, so it fills the panel edge to edge).
+            final float aspect = NativeBridge.frameHeight / (float) NativeBridge.frameWidth;
             int dw = w;
-            int dh = Math.round(w * 800f / 480f);
+            int dh = Math.round(w * aspect);
             if (dh > h) {
                 dh = h;
-                dw = Math.round(h * 480f / 800f);
+                dw = Math.round(h / aspect);
             }
             int left = (w - dw) / 2;
             int top = (h - dh) / 2;
@@ -275,8 +279,9 @@ public class MainActivity extends Activity {
                 }
             }
             if (NativeBridge.isRunning()) {
-                if (frame == null) {
-                    frame = Bitmap.createBitmap(NativeBridge.FRAME_W, NativeBridge.FRAME_H, Bitmap.Config.RGB_565);
+                if (frame == null || frame.getWidth() != NativeBridge.frameWidth
+                        || frame.getHeight() != NativeBridge.frameHeight) {
+                    frame = Bitmap.createBitmap(NativeBridge.frameWidth, NativeBridge.frameHeight, Bitmap.Config.RGB_565);
                 }
                 if (NativeBridge.copyFrame(frame)) {
                     canvas.drawBitmap(frame, null, dst, paint);

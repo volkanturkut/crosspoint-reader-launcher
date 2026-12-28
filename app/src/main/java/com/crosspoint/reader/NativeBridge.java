@@ -11,6 +11,9 @@ final class NativeBridge {
 
     static final int FRAME_W = 480;
     static final int FRAME_H = 800;
+    // Portrait frame size the native panel was sized to (aspect of this screen).
+    static volatile int frameWidth = FRAME_W;
+    static volatile int frameHeight = FRAME_H;
 
     // Key ids shared with native/src/app.cpp.
     static final int KEY_HOME = 0;
@@ -46,6 +49,28 @@ final class NativeBridge {
             }
         }
         if (!started) {
+            // Size the firmware's logical panel to this screen's aspect ratio: the
+            // portrait width stays 480 and the height follows the display so the
+            // rendered frame fills the phone/tablet without bars or stretching.
+            try {
+                int sw, sh;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Rect b = activity.getWindowManager().getCurrentWindowMetrics().getBounds();
+                    sw = b.width();
+                    sh = b.height();
+                } else {
+                    android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+                    activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+                    sw = dm.widthPixels;
+                    sh = dm.heightPixels;
+                }
+                nativeSetScreenMetrics(sw, sh);
+                frameWidth = nativeFrameWidth();
+                frameHeight = nativeFrameHeight();
+                Log.i(TAG, "screen " + sw + "x" + sh + " -> frame " + frameWidth + "x" + frameHeight);
+            } catch (Throwable t) {
+                Log.w(TAG, "screen metrics failed", t);
+            }
             // Storage root: the app-specific external files dir when available, so
             // books can be copied with adb/USB without root; internal files otherwise.
             java.io.File base = activity.getExternalFilesDir(null);
@@ -126,6 +151,9 @@ final class NativeBridge {
         }
     }
 
+    private static native void nativeSetScreenMetrics(int w, int h);
+    private static native int nativeFrameWidth();
+    private static native int nativeFrameHeight();
     private static native boolean nativeStart(String filesDir, String cacheDir);
     private static native void nativeSetForeground(boolean foreground);
     private static native void nativePostKey(int key, boolean down);
