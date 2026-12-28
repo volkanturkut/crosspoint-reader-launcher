@@ -257,7 +257,7 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
     delivers a remote's keys turn the pages: `KEYCODE_DPAD_RIGHT` -> page 1/9 -> 2/9, and the
     consumer-page media keys now mapped in `NativeBridge.onKeyEvent` (`KEYCODE_MEDIA_NEXT`/`_PREVIOUS`
     -> Down/Up) and `KEYCODE_PAGE_DOWN`/`PAGE_UP` each turned the page
-    (`Progress saved: ... offset=553 page=2` / `offset=248 page=1`; screenshots 50, 51).
+    (`Progress saved: ... offset=553 page=2` / `offset=248 page=1`; screenshots 50 (before the link: "Bluetooth Failed"), 51 (linked: book title, page 2/9)).
 * Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
   Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
   `ReaderUtils::detectPageTurn` do the rest).
