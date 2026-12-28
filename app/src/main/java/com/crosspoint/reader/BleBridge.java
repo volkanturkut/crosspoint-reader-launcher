@@ -56,6 +56,7 @@ public class BleBridge {
 
     private static Context appCtx;
     private static BluetoothAdapter adapter;
+    private static BluetoothManager btManager;
     private static BluetoothLeScanner scanner;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile boolean running;
@@ -85,8 +86,8 @@ public class BleBridge {
     static void init(Context ctx) {
         try {
             appCtx = ctx.getApplicationContext();
-            BluetoothManager bm = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
-            adapter = bm != null ? bm.getAdapter() : null;
+            btManager = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
+            adapter = btManager != null ? btManager.getAdapter() : null;
             Log.i(TAG, "bluetooth adapter: " + (adapter != null ? "present" : "none")
                     + (adapter != null ? " enabled=" + adapter.isEnabled() : ""));
             if ((appCtx.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -155,8 +156,13 @@ public class BleBridge {
         }
         running = true;
         lastFailure = "";
-        if (!targetAddr.isEmpty() && !connected && !connecting) {
-            main.post(() -> connectNow(targetAddr));
+        if (!targetAddr.isEmpty()) {
+            if (gattNotificationsBlocked) {
+                // Android's HID host carries the keys once the remote is bonded.
+                ensureBond(targetAddr);
+            } else if (!connected && !connecting) {
+                main.post(() -> connectNow(targetAddr));
+            }
         }
         return true;
     }
@@ -175,7 +181,7 @@ public class BleBridge {
     }
 
     static boolean isConnected() {
-        return connected;
+        return connected || hidHostLinked();
     }
 
     static boolean isConnecting() {
@@ -328,13 +334,21 @@ public class BleBridge {
     static boolean armReconnect(String addr) {
         if (addr == null || addr.isEmpty()) return false;
         targetAddr = addr;
+        ensureBond(addr);
         return true;
     }
 
     static boolean connect(String addr) {
         if (adapter == null || addr == null || addr.isEmpty()) return false;
         targetAddr = addr;
+        // A bonded remote is driven by Android's HID host (the only way to get its
+        // keys on Android 13+); bonding shows the system pairing dialog once.
+        ensureBond(addr);
         if (connected && addr.equalsIgnoreCase(connectedAddr)) return true;
+        if (gattNotificationsBlocked) {
+            Log.i(TAG, "GATT report path blocked on this OS; using the HID host for " + addr);
+            return true;
+        }
         main.post(() -> connectNow(addr));
         return true;
     }
@@ -366,19 +380,40 @@ public class BleBridge {
         if (addr != null && addr.equalsIgnoreCase(connectedAddr)) closeGatt();
     }
 
+    private static int connectAttempts = 0;
+
     private static void connectNow(String addr) {
+        connectNow(addr, false);
+    }
+
+    /**
+     * Direct connect first (fast, the common case for BLE remotes); if the stack
+     * reports GATT 133/34 (common against Windows/soft peripherals and some
+     * remotes that only wake on a connect request) retry with autoConnect=true,
+     * which lets the controller wait for the advertisement.
+     */
+    private static void connectNow(String addr, boolean autoConnect) {
         if (adapter == null || !adapter.isEnabled()) {
             lastFailure = "Bluetooth is off";
             return;
         }
         try {
             BluetoothDevice d = adapter.getRemoteDevice(addr);
-            closeGatt();
+            if (!autoConnect) {
+                closeGatt();
+                connectAttempts = 0;
+            } else {
+                try {
+                    if (gatt != null) { gatt.disconnect(); gatt.close(); }
+                } catch (Throwable ignored) {
+                }
+                gatt = null;
+            }
             targetAddr = addr;
             connecting = true;
             lastFailure = "";
-            Log.i(TAG, "connecting to " + addr);
-            gatt = d.connectGatt(appCtx, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            Log.i(TAG, "connecting to " + addr + (autoConnect ? " (autoConnect)" : " (direct)"));
+            gatt = d.connectGatt(appCtx, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE);
             if (gatt == null) {
                 connecting = false;
                 lastFailure = "connectGatt failed";
@@ -397,24 +432,48 @@ public class BleBridge {
             Log.i(TAG, "GATT connection state " + newState + " (status " + status + ")");
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connecting = false;
+                connectAttempts = 0;
                 connected = true;
                 connectedAddr = targetAddr;
                 try {
                     connectedName = g.getDevice().getName() != null ? g.getDevice().getName() : "";
                 } catch (Throwable ignored) {
                 }
-                g.discoverServices();
+                boolean started = false;
+                try {
+                    started = g.discoverServices();
+                } catch (Throwable t) {
+                    Log.w(TAG, "discoverServices threw", t);
+                }
+                Log.i(TAG, "discoverServices -> " + started);
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 boolean wasConnecting = connecting;
                 connected = false;
-                connecting = false;
+                if (wasConnecting && gattNotificationsBlocked && hidHostLinked()) {
+                    // The system HID host owns the bonded remote: this GATT link
+                    // coming down is expected, not a failure.
+                    connecting = false;
+                    lastFailure = "";
+                    return;
+                }
                 connectedAddr = "";
                 connectedName = "";
+                if (wasConnecting && (status == 133 || status == 34) && connectAttempts == 0 && !targetAddr.isEmpty()) {
+                    // Direct connect refused (GATT 133 / LMP timeout): retry in auto-connect mode.
+                    connectAttempts++;
+                    connecting = false;
+                    final String addr = targetAddr;
+                    Log.i(TAG, "direct connect failed (" + status + "), retrying with autoConnect");
+                    main.postDelayed(() -> connectNow(addr, true), 800);
+                    return;
+                }
+                connecting = false;
                 if (status != 0 || wasConnecting) lastFailure = "connection lost (" + status + ")";
             }
         }
 
         @Override public void onServicesDiscovered(BluetoothGatt g, int status) {
+            Log.i(TAG, "onServicesDiscovered status=" + status + " services=" + g.getServices().size());
             if (status != 0) {
                 lastFailure = "services discovery failed (" + status + ")";
                 return;
@@ -480,12 +539,83 @@ public class BleBridge {
         }
     };
 
+    /**
+     * Android 13+ refuses notification registration on HID-service characteristics
+     * for third-party apps ("Need BLUETOOTH PRIVILEGED permission", a documented
+     * platform restriction against HID sniffing). When that happens the remote is
+     * instead used through Android's own HID host (the remote is bonded and the
+     * system delivers its keys as normal key events, see onKeyEvent/hidHostLinked).
+     */
+    private static volatile boolean gattNotificationsBlocked = false;
+
     private static void enableNotifications(BluetoothGatt g, BluetoothGattCharacteristic c) {
-        g.setCharacteristicNotification(c, true);
+        try {
+            g.setCharacteristicNotification(c, true);
+        } catch (SecurityException se) {
+            if (!gattNotificationsBlocked) {
+                gattNotificationsBlocked = true;
+                Log.i(TAG, "HID notifications blocked by the OS (" + se.getMessage()
+                        + "); falling back to Android's HID host key events after bonding");
+            }
+            return;
+        } catch (Throwable t) {
+            Log.w(TAG, "setCharacteristicNotification failed", t);
+            return;
+        }
         BluetoothGattDescriptor cccd = c.getDescriptor(DESC_CCCD);
         if (cccd == null) return;
         cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
         g.writeDescriptor(cccd);
+    }
+
+    // ---- Android HID host path (bonded remote, keys arrive as KeyEvents) -------
+
+    private static final int PROFILE_HID_HOST = 19;  // BluetoothProfile.HID_HOST
+    private static long lastHidCheckMs = 0;
+    private static boolean lastHidLinked = false;
+
+    /** True when Android's own HID host has the target remote connected (bonded remote). */
+    private static boolean hidHostLinked() {
+        final String addr = targetAddr;
+        if (adapter == null || addr == null || addr.isEmpty()) return false;
+        final long now = System.currentTimeMillis();
+        if (now - lastHidCheckMs < 1000 && (lastHidLinked || connected)) return lastHidLinked;
+        lastHidCheckMs = now;
+        boolean linked = false;
+        try {
+            java.util.List<BluetoothDevice> devs = btManager != null ? btManager.getConnectedDevices(PROFILE_HID_HOST) : null;
+            if (devs != null) {
+                for (BluetoothDevice d : devs) {
+                    if (d != null && addr.equalsIgnoreCase(d.getAddress())) {
+                        linked = true;
+                        connectedAddr = d.getAddress();
+                        try {
+                            connectedName = d.getName() != null ? d.getName() : connectedName;
+                        } catch (Throwable ignored) {
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            // HID host profile not present on some ROMs
+        }
+        lastHidLinked = linked;
+        return linked;
+    }
+
+    /** Bond the device so Android's HID host can attach it (shows the system pairing dialog). */
+    private static void ensureBond(String addr) {
+        if (adapter == null || addr == null || addr.isEmpty()) return;
+        try {
+            BluetoothDevice d = adapter.getRemoteDevice(addr);
+            if (d.getBondState() == BluetoothDevice.BOND_NONE) {
+                Log.i(TAG, "requesting bond with " + addr);
+                d.createBond();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "createBond failed", t);
+        }
     }
 
     /**

@@ -236,9 +236,26 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   show. Verified on the phone: the settings screen lists "Scan for Remotes" (`CrossPointBle: LE scan
   started`), the toggle went On (`begin -> ok`), and in a book a simulated link + injected HID reports
   turned pages (`key usage 0x4F ... -> next`, consumer `0xE9 ... -> next`, `key usage 0x50 ... ->
-  previous`). Not verified with a physical BLE remote (none was available on this PC); no real
-  GATT connection was made, so connect/notification details were exercised only through the
-  report-injection path.
+  previous`). Real-link check: with a Windows BLE peripheral (`tools/ble_hid_peripheral.py`,
+  WinRT `GattServiceProvider` advertising the HID service) the phone's LE scan found it
+  (`VOLKANPC`), the direct `BluetoothGatt` connect succeeded (`GATT connection state 2 (status 0)`,
+  `discoverServices -> true`, `onServicesDiscovered status=0 services=7`), and then the OS refused
+  the HID notification registration for a third-party app: `SecurityException: Need BLUETOOTH
+  PRIVILEGED permission` (an Android 13+ platform restriction against HID sniffing, unchanged in
+  Android 14; fixed only in Android 15). The bridge therefore falls back to Android's own HID host:
+  it bonds the remote (`createBond()`, system pairing dialog) and treats the target as linked when
+  `BluetoothManager.getConnectedDevices(HID_HOST)` reports it (`hidHostLinked()`), after which the
+  system delivers the remote's keys as ordinary key events (aim at `BleBridge.onHidHostKey` — see
+  the note below). With the Windows soft peripheral the bond was rejected by the PC (it has no
+  pairing acceptor), so the HID-host key path could not be completed here; on a real BLE HID remote
+  the system pairing dialog is the remaining manual step. Direct `GATT 133` connects are retried in
+  autoConnect mode.
+  * Open follow-up for the HID-host fallback: the periodic HID host link check
+    (`hidHostLinked()`) makes the reader consider the remote linked, and Android then delivers the
+    remote's Page/Volume keys to the activity as `KEYCODE_PAGE_DOWN`/`KEYCODE_VOLUME_UP` etc., which
+    `NativeBridge.onKeyEvent` already forwards as Up/Down (page turns in the reader). Left/Right
+    arrow keys of a remote that sends them as directional keys are not yet mapped to page turns;
+    test with a physical remote and extend `NativeBridge.onKeyEvent` if its keys differ.
 * Tilt page-turn uses the phone's gyroscope (Settings -> Reading -> Tilt
   Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
   `ReaderUtils::detectPageTurn` do the rest).
