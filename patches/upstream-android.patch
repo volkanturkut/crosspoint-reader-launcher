@@ -45,6 +45,18 @@ index 3b283f0..c6625b1 100644
  }
  
  // Collect up to 4 whitespace-separated tokens for a CSS edge-value shorthand
+diff --git a/lib/I18n/translations/english.yaml b/lib/I18n/translations/english.yaml
+index df2a098..471cad1 100644
+--- a/lib/I18n/translations/english.yaml
++++ b/lib/I18n/translations/english.yaml
+@@ -593,6 +593,7 @@ STR_KB_HINT_UPPER_SECONDARY: "Hold SELECT for UPPERCASE or secondary char"
+ STR_KB_HINT_LOWER_SECONDARY: "Hold SELECT for lowercase or secondary char"
+ STR_KB_HINT_URL_SNIPPETS: "Press URL for snippets"
+ STR_SD_FIRMWARE_UPDATE: "SD Card Firmware Update"
++STR_INSTALL_APK_FROM_STORAGE: "Install APK from Storage"
+ STR_SELECT_FIRMWARE_FILE: "Select firmware file (.bin)"
+ STR_NO_BIN_FILES: "No .bin files found"
+ STR_VALIDATING_FIRMWARE: "Validating firmware..."
 diff --git a/src/activities/network/CrossPointWebServerActivity.cpp b/src/activities/network/CrossPointWebServerActivity.cpp
 index 2478767..673f68a 100644
 --- a/src/activities/network/CrossPointWebServerActivity.cpp
@@ -136,6 +148,115 @@ index 7e644cf..410f63c 100644
  
    // Performance monitoring
    unsigned long lastHandleClientTime = 0;
+diff --git a/src/activities/settings/OtaUpdateActivity.cpp b/src/activities/settings/OtaUpdateActivity.cpp
+index a348bef..42e9bc4 100644
+--- a/src/activities/settings/OtaUpdateActivity.cpp
++++ b/src/activities/settings/OtaUpdateActivity.cpp
+@@ -80,10 +80,17 @@ void OtaUpdateActivity::onEnter() {
+   LOG_DBG("OTA", "Turning on WiFi...");
+   WiFi.mode(WIFI_STA);
+ 
++#if CROSSPOINT_ANDROID
++  // Android: connectivity belongs to the phone (the system manages the network),
++  // so skip the firmware's Wi-Fi picker; loop() starts the check on its first pass.
++  (void)renderer;
++  (void)mappedInput;
++#else
+   // Launch WiFi selection subactivity
+   LOG_DBG("OTA", "Launching WifiSelectionActivity...");
+   startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
+                          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
++#endif
+ }
+ 
+ void OtaUpdateActivity::onExit() {
+@@ -213,6 +220,15 @@ void OtaUpdateActivity::runUpdateInstall() {
+     return;
+   }
+ 
++#if CROSSPOINT_ANDROID
++  // Android: the APK was downloaded and the system package installer is in
++  // front now; the app is replaced when the user confirms there. Just leave
++  // the OTA screen (no ESP restart - a reboot would abort() the host).
++  LOG_INF("OTA", "Installer launched, returning to settings");
++  finish();
++  return;
++#endif
++
+   {
+     RenderLock lock(*this);
+     state = FINISHED;
+@@ -227,6 +243,12 @@ void OtaUpdateActivity::runUpdateInstall() {
+ }
+ 
+ void OtaUpdateActivity::loop() {
++#if CROSSPOINT_ANDROID
++  if (state == WIFI_SELECTION) {
++    onWifiSelectionComplete(true);
++    return;
++  }
++#endif
+   if (state == WAITING_CONFIRMATION) {
+     if (confirmPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
+     // Popup dismissed without a selection (Back button or tap outside): cancel.
+diff --git a/src/activities/settings/SettingsActivity.cpp b/src/activities/settings/SettingsActivity.cpp
+index f624b30..c4198d2 100644
+--- a/src/activities/settings/SettingsActivity.cpp
++++ b/src/activities/settings/SettingsActivity.cpp
+@@ -1,6 +1,7 @@
+ #include "SettingsActivity.h"
+ 
+ #include <BlePageTurner.h>
++#include <ApkInstall.h>
+ #include <BoardConfig.h>
+ #include <GfxRenderer.h>
+ #include <HalClock.h>
+@@ -235,10 +236,17 @@ void SettingsActivity::rebuildSettings() {
+   // asset isn't published yet just report no update available. The Picco's
+   // stock layout has one app slot (partitions_picco.csv), so it cannot update
+   // itself either way.
++#if CROSSPOINT_ANDROID
++  // Android: updates are APKs (GitHub release of the launcher repo, or a file
++  // picked from storage); there is no ESP bootloader to flash from SD.
++  addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
++  addAction(SettingsSection::General, StrId::STR_INSTALL_APK_FROM_STORAGE, SettingAction::InstallApkFromStorage);
++#else
+   if (!BoardConfig::isPicco()) {
+     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
+     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
+   }
++#endif
+   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
+   rebuildRowItems();
+ }
+@@ -509,6 +517,13 @@ void SettingsActivity::toggleSelectedSetting() {
+       case SettingAction::SdFirmwareUpdate:
+         startActivityForResult(std::make_unique<SdFirmwareUpdateActivity>(renderer, mappedInput), resultHandler);
+         break;
++#if CROSSPOINT_ANDROID
++      case SettingAction::InstallApkFromStorage:
++        // Opens Android's document picker; the chosen .apk is verified and
++        // handed to the system package installer (ApkInstallBridge.java).
++        apk_update::pickFromStorage();
++        break;
++#endif
+       case SettingAction::DownloadFonts:
+         startActivityForResult(std::make_unique<FontDownloadActivity>(renderer, mappedInput),
+                                [this](const ActivityResult&) {
+diff --git a/src/activities/settings/SettingsActivity.h b/src/activities/settings/SettingsActivity.h
+index 3fd2799..abaf35e 100644
+--- a/src/activities/settings/SettingsActivity.h
++++ b/src/activities/settings/SettingsActivity.h
+@@ -29,6 +29,9 @@ enum class SettingAction {
+   RefreshLibrary,
+   CheckForUpdates,
+   SdFirmwareUpdate,
++#if CROSSPOINT_ANDROID
++  InstallApkFromStorage,
++#endif
+   Language,
+   DownloadFonts,
+   TextSettings,
 diff --git a/src/network/CrossPointWebServer.cpp b/src/network/CrossPointWebServer.cpp
 index 78be1e3..0d50564 100644
 --- a/src/network/CrossPointWebServer.cpp
@@ -183,3 +304,119 @@ index 420b312..0fe9bd0 100644
  
    WsUploadStatus getWsUploadStatus() const;
  
+diff --git a/src/network/OtaUpdater.cpp b/src/network/OtaUpdater.cpp
+index 25a946f..5a49a28 100644
+--- a/src/network/OtaUpdater.cpp
++++ b/src/network/OtaUpdater.cpp
+@@ -18,9 +18,20 @@
+ #include "FirmwareBoardTag.h"
+ #include "FirmwareFlasher.h"
+ #include "OtaVersion.h"
++#if CROSSPOINT_ANDROID
++#include <ApkInstall.h>
++#endif
+ 
+ namespace {
++#if CROSSPOINT_ANDROID
++// Android: updates are APKs attached to the launcher repo's GitHub releases.
++// The release tag is the version (e.g. "2.2.0-android"); the asset name is fixed.
++constexpr char latestReleaseUrl[] =
++    "https://api.github.com/repos/volkanturkut/crosspoint-reader-launcher/releases/latest";
++constexpr char androidApkAssetName[] = "crosspoint-reader-android.apk";
++#else
+ constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest";
++#endif
+ }  // namespace
+ 
+ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
+@@ -38,6 +49,36 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
+     return OOM_ERROR;
+   }
+   ReleaseJsonParser& releaseParser = *releaseParserPtr;
++#if CROSSPOINT_ANDROID
++  // Fixed APK asset name, known before the tag arrives.
++  releaseParser.setFirmwareAssetName(androidApkAssetName);
++  const bool ok = HttpDownloader::fetchUrl(latestReleaseUrl, [&](const uint8_t* data, size_t len) {
++    releaseParser.feed(reinterpret_cast<const char*>(data), len);
++    return true;
++  });
++  if (!ok) {
++    LOG_ERR("OTA", "Release check fetch failed");
++    return HTTP_ERROR;
++  }
++  LOG_DBG("OTA", "Parser results: tag=%s apk=%s", releaseParser.foundTag() ? "yes" : "no",
++          releaseParser.foundFirmware() ? "yes" : "no");
++  if (!releaseParser.foundTag()) {
++    LOG_ERR("OTA", "No tag_name in release JSON");
++    return JSON_PARSE_ERROR;
++  }
++  if (!releaseParser.foundFirmware()) {
++    LOG_INF("OTA", "No %s asset in latest release", androidApkAssetName);
++    return NO_UPDATE;
++  }
++  latestVersion = releaseParser.getTagName();
++  otaUrl = releaseParser.getFirmwareUrl();
++  otaSize = releaseParser.getFirmwareSize();
++  totalSize = otaSize;
++  updateAvailable = true;
++  LOG_DBG("OTA", "Found update: tag=%s size=%zu", latestVersion.c_str(), otaSize);
++  LOG_DBG("OTA", "APK URL: %s", otaUrl.c_str());
++  return OK;
++#else
+   releaseParser.setFirmwareAssetName("");
+   // Each board updates from crosspoint-<version>-<device>.bin. The combined
+   // C3 image uses x3-x4; other asset suffixes match their firmware board tag.
+@@ -90,6 +131,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
+   LOG_DBG("OTA", "Found update: tag=%s size=%zu", latestVersion.c_str(), otaSize);
+   LOG_DBG("OTA", "Firmware URL: %s", otaUrl.c_str());
+   return OK;
++#endif
+ }
+ 
+ bool OtaUpdater::isUpdateNewer() const {
+@@ -106,6 +148,39 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
+     return UPDATE_OLDER_ERROR;
+   }
+ 
++#if CROSSPOINT_ANDROID
++  // Android: stream the release APK over TLS into <cache>/update.apk
++  // (ApkInstallBridge) and hand it to the package installer.
++  processedSize = 0;
++  if (!apk_update::sinkBegin()) {
++    LOG_ERR("OTA", "Could not open the APK download file");
++    return INTERNAL_UPDATE_ERROR;
++  }
++  int lastReportedPct = -1;
++  const bool fetchOk = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
++    if (!apk_update::sinkWrite(data, len)) return false;
++    processedSize += len;
++    if (onProgress && totalSize > 0) {
++      const int pct = static_cast<int>(static_cast<uint64_t>(processedSize) * 100 / totalSize);
++      if (pct != lastReportedPct) {
++        lastReportedPct = pct;
++        onProgress(ctx);
++      }
++    }
++    return true;
++  });
++  if (!fetchOk) {
++    LOG_ERR("OTA", "APK download failed at %zu bytes", processedSize);
++    apk_update::sinkAbort();
++    return HTTP_ERROR;
++  }
++  if (!apk_update::sinkFinishAndInstall()) {
++    LOG_ERR("OTA", "Downloaded file is not an installable CrossPoint APK");
++    return INTERNAL_UPDATE_ERROR;
++  }
++  LOG_INF("OTA", "APK update downloaded (%zu bytes); Android installer opened", processedSize);
++  return OK;
++#else
+   // esp_https_ota is hardwired to esp-tls/mbedTLS, whose precompiled build on this
+   // package can't negotiate TLS 1.3 (see SecureClient.h). Drive the OTA partition
+   // ourselves and stream the firmware through HttpDownloader, which runs over
+@@ -205,4 +280,5 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
+ 
+   LOG_INF("OTA", "Update completed");
+   return OK;
++#endif
+ }

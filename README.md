@@ -183,10 +183,17 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   devices that resolve mDNS (most desktops/phones do; some Windows setups need Bonjour/mDNS enabled
   on the active adapter). Outbound TLS is the phone's own (system trust store, or `setInsecure()`
   as the firmware does for these fetches).
-* OTA: the GitHub release check works over TLS, but installing an ESP firmware image is impossible on
-  a phone (no OTA partition / bootloader); `firmware_flash` reports "No OTA partition". An APK
-  self-update (release APK download + Android package installer, or picking an APK from storage) is
-  not built yet.
+* OTA on Android is an **APK self-update** (an ESP firmware image can never be installed: no OTA
+  partition / bootloader). Settings -> System -> Check for Updates reads the latest GitHub Release
+  of `volkanturkut/crosspoint-reader-launcher` over the firmware's TLS client (`tag_name` = version,
+  asset `crosspoint-reader-android.apk`), downloads it into the app cache, validates the package and
+  opens Android's installer via a `content://` provider; "Install APK from Storage" opens the system
+  document picker and installs the chosen `.apk` the same way. Both were verified end-to-end on the
+  phone (2.1.0-android-0.4 installed over 0.3 from the release asset and again from
+  `/sdcard/Download`). `.github/workflows/release.yml` builds and attaches the APK on a version tag.
+  Requires the stable update key `app/crosspoint-release.jks` (default password `crosspoint`, used
+  for debug and release builds); "Install unknown apps" must be allowed for CrossPoint (done on the
+  test phone with `appops set com.crosspoint.reader REQUEST_INSTALL_PACKAGES allow`).
 * LCP DRM: the crypto backend and the firmware's decrypt-on-read path are compiled and the crypto
   primitives are verified on device, but no real LCP-protected EPUB was available here to open
   end-to-end; device-key enrollment (`lcpdevice`) cannot work for self-built firmware (needs

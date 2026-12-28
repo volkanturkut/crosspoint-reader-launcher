@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
         ImuBridge.init(this);
         BrightnessBridge.init(this);
         HapticBridge.init(this);
+        ApkInstallBridge.init(this);
         registerScreenReceiver();
         startBatteryUpdates();
         NativeBridge.start(this);
@@ -231,6 +232,12 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         WifiBridge.onPermissionsResult();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        ApkInstallBridge.onActivityResult(requestCode, resultCode, data);
     }
 
     /** Called by BrightnessBridge after the window brightness / warmth changed. */

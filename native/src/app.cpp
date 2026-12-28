@@ -14,6 +14,7 @@
 // bridge for keys, touch and frames.
 #include <Activity.h>
 #include <ActivityManager.h>
+#include <ApkInstall.h>
 #include <BlePageTurner.h>
 #include <CrossPointSettings.h>
 #include <CrossPointState.h>
@@ -472,6 +473,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   setImuBridgeVm(vm);
   setBrightnessBridgeVm(vm);
   setHapticBridgeVm(vm);
+  apk_update::setApkBridgeVm(vm);
   freeink::content::setCryptoBridgeVm(vm);
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -480,6 +482,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   initImuBridgeJni(env);
   initBrightnessBridgeJni(env);
   initHapticBridgeJni(env);
+  apk_update::initApkBridgeJni(env);
   freeink::content::initCryptoBridgeJni(env);
   jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
   if (local) {

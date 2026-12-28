@@ -25,3 +25,7 @@ Thumbs.db
 
 # Local build logs
 /build_log.txt
+
+# Release build log and staged release asset
+/build_rel_log.txt
+/crosspoint-reader-android.apk

@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Touch feedback (firmware HapticFeedback -> HalHaptics -> phone vibrator). -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- APK self-update: hand a downloaded/selected APK to Android's package installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Wi-Fi HAL: read the phone's Wi-Fi state and join networks for the firmware. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -44,5 +46,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Serves the downloaded update APK to the system installer (content:// URI). -->
+        <provider
+            android:name=".ApkContentProvider"
+            android:authorities="com.crosspoint.reader.apks"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

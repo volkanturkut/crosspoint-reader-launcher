@@ -1,0 +1,83 @@
+name: Build release APK
+
+# Publishes an installable APK as a GitHub Release asset. The firmware's
+# "Check for Updates" (OtaUpdater.cpp, CROSSPOINT_ANDROID) reads
+#   https://api.github.com/repos/volkanturkut/crosspoint-reader-launcher/releases/latest
+# and expects the tag to be the app version (e.g. "2.2.0-android") and an asset
+# named "crosspoint-reader-android.apk".
+#
+#   git tag 2.2.0-android && git push origin 2.2.0-android
+#
+# The build uses app/crosspoint-release.jks (the stable update key); set the
+# repository secrets CROSSPOINT_STORE_PASS / CROSSPOINT_KEY_PASS to override the
+# default password, or commit a different keystore as app/crosspoint-release.jks.
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag for a manual release (e.g. 2.2.0-android)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK / NDK / CMake packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" > /dev/null
+
+      - name: Fetch and patch upstream CrossPoint Reader
+        shell: pwsh
+        run: ./scripts/setup-upstream.ps1
+
+      - name: Build release APK
+        env:
+          CROSSPOINT_STORE_PASS: ${{ secrets.CROSSPOINT_STORE_PASS }}
+          CROSSPOINT_KEY_PASS: ${{ secrets.CROSSPOINT_KEY_PASS }}
+        run: |
+          chmod +x gradlew
+          EXTRA=""
+          if [ -n "$CROSSPOINT_STORE_PASS" ]; then EXTRA="-PcrosspointStorePass=$CROSSPOINT_STORE_PASS -PcrosspointKeyPass=$CROSSPOINT_KEY_PASS"; fi
+          ./gradlew :app:assembleRelease --no-daemon $EXTRA
+
+      - name: Name the asset the updater looks for
+        run: cp app/build/outputs/apk/release/app-release.apk crosspoint-reader-android.apk
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crosspoint-reader-android-apk
+          path: crosspoint-reader-android.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then TAG="${{ inputs.version }}"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" crosspoint-reader-android.apk --clobber
+          else
+            gh release create "$TAG" crosspoint-reader-android.apk --title "CrossPoint Reader for Android $TAG" --notes "CrossPoint Reader firmware ported to Android as a HOME launcher. APK for arm64-v8a (Android 8+). The app's Settings -> System -> Check for Updates downloads this asset and opens Android's installer."
+          fi
