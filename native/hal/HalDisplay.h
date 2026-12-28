@@ -8,6 +8,8 @@
 // composites them into four luminance levels (see nativeCopyFrame in app.cpp).
 #pragma once
 
+#include <BoardConfig.h>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -68,7 +70,9 @@ class HalDisplay {
 #define CROSSPOINT_GRAY16_TUNING 0
 #endif
 
-  static constexpr float UI_SCALE = 1.0f;
+  // Board UI scale (X4 Pro profile: 1.2 - the firmware's scaled touch UI, as
+  // on the Metalio E-Ink4-Plus) when CROSSPOINT_UI_SCALE is on.
+  static constexpr float UI_SCALE = CROSSPOINT_UI_SCALE ? BoardConfig::DEFAULT_DEVICE.uiScale : 1.0f;
   // Default physical panel layout, matching the Xteink X4: 800x480 landscape,
   // 1 bit per pixel, MSB = left pixel, 1 = white. GfxRenderer's default
   // "Portrait" orientation exposes 480x800 logical coordinates and rotates into

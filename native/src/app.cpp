@@ -174,6 +174,13 @@ void initImuBridgeJni(JNIEnv* env);
 // hal/HalFrontlight.cpp: JavaVM and JNI hooks for BrightnessBridge.java.
 void setBrightnessBridgeVm(void* vm);
 void initBrightnessBridgeJni(void* env);
+// src/content_crypto_android.cpp: JavaVM and JNI hooks for CryptoBridge.java (LCP).
+namespace freeink {
+namespace content {
+void setCryptoBridgeVm(void* vm);
+void initCryptoBridgeJni(void* env);
+}  // namespace content
+}  // namespace freeink
 
 namespace {
 
@@ -390,12 +397,14 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   setTlsBridgeVm(vm);
   setImuBridgeVm(vm);
   setBrightnessBridgeVm(vm);
+  freeink::content::setCryptoBridgeVm(vm);
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
   initWifiBridgeJni(env);
   initTlsBridgeJni(env);
   initImuBridgeJni(env);
   initBrightnessBridgeJni(env);
+  freeink::content::initCryptoBridgeJni(env);
   jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
   if (local) {
     g_activityClass = static_cast<jclass>(env->NewGlobalRef(local));

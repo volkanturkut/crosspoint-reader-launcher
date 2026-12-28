@@ -105,6 +105,17 @@ set(CP_DEFINES
   # platformio.ini always sets these two FreeType module options.
   FREEINK_FONT_ENABLE_AUTOHINT=1
   FREEINK_FONT_ENABLE_CFF=1
+  # LCP content protection uses the host's already-linked miniz inflate (the
+  # same flag upstream's platformio.ini sets for device builds).
+  CONTENT_EXTERNAL_MINIZ=1
+  # 16-level gray UI (the Metalio E-Ink4-Plus capability): the firmware draws
+  # screens as an anti-aliased 16-shade frame (HalDisplay::displayGray16Image;
+  # the Android host expands it to true 16-level RGB565).
+  CROSSPOINT_GRAY_UI=1
+  # Metalio-style scaled touch UI: 1.2x layout size + hi-res icon artwork from
+  # the X4 Pro profile (BoardConfig::DEFAULT_DEVICE.uiScale), finger-sized on a phone.
+  CROSSPOINT_UI_SCALE=1
+  CROSSPOINT_HIRES_UI_ICONS=1
   # Third-party image decoders: same limits the upstream PlatformIO build sets.
   PNG_MAX_BUFFERED_PIXELS=16416
   MAX_WIDTH=3072
@@ -129,8 +140,6 @@ file(GLOB MINIBIDI_SOURCES "${UPSTREAM}/lib/MiniBidi/*.cpp")
 
 # ---- CrossPoint EPUB engine -------------------------------------------------
 file(GLOB EPUB_TOP_SOURCES "${UPSTREAM}/lib/Epub/*.cpp")
-list(FILTER EPUB_TOP_SOURCES EXCLUDE REGEX "ContentProtection\\.cpp$")
-list(FILTER EPUB_TOP_SOURCES EXCLUDE REGEX "BookKey\\.cpp$")
 file(GLOB_RECURSE EPUB_SOURCES "${UPSTREAM}/lib/Epub/Epub/*.cpp")
 file(GLOB ZIP_SOURCES "${UPSTREAM}/lib/ZipFile/*.cpp")
 file(GLOB FSHELPERS_SOURCES "${UPSTREAM}/lib/FsHelpers/*.cpp")
@@ -195,7 +204,7 @@ add_library(crosspoint SHARED
   src/android_runtime.cpp
   src/serial_shim.cpp
   src/freertos_shim.cpp
-  src/crypto_stub.cpp
+  src/content_crypto_android.cpp
   src/wifi_bridge.cpp
   src/wifi_client.cpp
   src/secure_client_android.cpp
@@ -229,7 +238,11 @@ add_library(crosspoint SHARED
   # SecureNet's SecureClient is replaced by the Android TLS implementation in
   # src/secure_client_android.cpp (javax.net.ssl SSLSocket via JNI).
   # Freestanding LCP license parsing (hashing only; decryption is not available).
+  # LCP DRM: the SDK's ProtectedBook + license parsing/decryption, on top of
+  # content_crypto_android.cpp (JCA via CryptoBridge.java) instead of wolfSSL.
   "${SDK}/libs/book/ContentProtection/src/LcpLicense.cpp"
+  "${SDK}/libs/book/ContentProtection/src/ProtectedBook.cpp"
+  "${SDK}/libs/book/ContentProtection/src/Zip.cpp"
   # CrossPoint core
   ${GFX_SOURCES}
   ${EPD_SOURCES}
@@ -263,10 +276,11 @@ add_library(crosspoint SHARED
   "${UPSTREAM}/lib/expat/xmlparse.c"
   "${UPSTREAM}/lib/expat/xmltok.c"
   "${UPSTREAM}/lib/expat/xmlrole.c"
-  src/content_protection_stub.cpp
-  src/book_key_stub.cpp
+  "${UPSTREAM}/lib/Epub/ContentProtection.cpp"
+  "${UPSTREAM}/lib/Epub/BookKey.cpp"
   src/device_secret.cpp
   "${UPSTREAM}/lib/CoverToBmpConverter/CoverToBmpConverter.cpp"
+  "${UPSTREAM}/lib/CoverToBmpConverter/CoverGrayCopy.cpp"
   "${UPSTREAM}/lib/BmpToBmpConverter/BmpToBmpConverter.cpp"
   "${UPSTREAM}/lib/GifToBmpConverter/GifToBmpConverter.cpp"
   "${UPSTREAM}/lib/JpegToBmpConverter/JpegToBmpConverter.cpp"

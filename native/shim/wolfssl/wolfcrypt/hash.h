@@ -1,16 +1,17 @@
 #pragma once
-// wolfSSL hash one-shots used directly by the firmware's plugin API, provided
-// here with the self-contained SHA implementation from the Android port.
-#include <mbedtls/sha256.h>
-
+// Minimal wolfSSL hash subset (wc_Sha256Hash) for BookKey.cpp, on top of
+// native/src/content_crypto_android.cpp (JCA SHA-256).
+#include <cstddef>
 #include <cstdint>
 
-#ifndef WOLFSSL_BYTE_TYPES_DEFINED
-#define WOLFSSL_BYTE_TYPES_DEFINED
-typedef unsigned char byte;
-typedef uint32_t word32;
-#endif
+namespace freeink {
+namespace content {
+void androidSha256(const uint8_t* data, size_t len, uint8_t out[32]);
+}
+}  // namespace freeink
 
-inline int wc_Sha256Hash(const byte* data, word32 len, byte* hash) {
-  return mbedtls_sha256(reinterpret_cast<const unsigned char*>(data), len, reinterpret_cast<unsigned char*>(hash), 0);
+inline int wc_Sha256Hash(const uint8_t* data, size_t len, uint8_t* out) {
+  if (!out) return -1;
+  freeink::content::androidSha256(data, len, out);
+  return 0;
 }

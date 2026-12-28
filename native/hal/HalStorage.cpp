@@ -241,13 +241,15 @@ HalFile HalStorage::open(const char* path, const oflag_t oflag) {
     mode = readWrite ? "a+b" : "ab";
   else if (trunc)
     mode = readWrite ? "w+b" : "wb";
+  else if (!create && !existed)
+    return HalFile();  // SdFat: opening a missing file without O_CREAT fails (never creates it)
   else
     mode = readWrite || existed ? "r+b" : "wb";
   if (create || mode[0] != 'r') mkdirs(parentDir(hp));
   impl->f = std::fopen(hp.c_str(), mode);
-  if (!impl->f && (create || !existed)) {
+  if (!impl->f && readWrite && create && !existed) {
     // r+b on a file that does not exist yet: create it as an update stream.
-    impl->f = std::fopen(hp.c_str(), readWrite ? "w+b" : "wb");
+    impl->f = std::fopen(hp.c_str(), "w+b");
   }
   if (!impl->f) return HalFile();
   impl->name = fwName;
