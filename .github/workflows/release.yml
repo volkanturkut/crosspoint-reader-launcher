@@ -44,7 +44,10 @@ jobs:
       - name: Install SDK / NDK / CMake packages
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" > /dev/null
+          sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+
+      - name: Python dependencies for the upstream codegen
+        run: python3 -m pip install --quiet pyyaml
 
       - name: Fetch and patch upstream CrossPoint Reader
         shell: pwsh
