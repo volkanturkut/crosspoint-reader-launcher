@@ -104,6 +104,11 @@ class HalDisplay {
 
   void setInverted(bool inverted) { inverted_ = inverted; }
   bool isInverted() const { return inverted_; }
+  // Firmware logical orientation (GfxRenderer::Orientation: 0 Portrait,
+  // 1 LandscapeCW, 2 PortraitInverted, 3 LandscapeCCW). The host rotates the
+  // frame it shows and maps touches accordingly (nativeCopyFrame/nativeTouch).
+  void setHostOrientation(uint8_t o) { hostOrientation_ = o & 3; }
+  uint8_t hostOrientation() const { return hostOrientation_; }
   // E-paper panels use a reading waveform while book pages are shown; no-op here.
   void setReaderRefresh(bool) {}
   void setOverlayFullTone(bool) {}
@@ -195,6 +200,7 @@ class HalDisplay {
   uint16_t panelWB_ = DISPLAY_WIDTH_BYTES;
   bool grayActive_ = false;    // last presentation was a grayscale composite
   bool gray16Active_ = false;  // last presentation was a 16-level frame
+  uint8_t hostOrientation_ = 0;
   bool inverted_ = false;
   bool lent_ = false;
 };

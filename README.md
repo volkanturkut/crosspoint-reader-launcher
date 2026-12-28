@@ -220,8 +220,14 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   Page Turn: Normal / Inverted; the firmware's upstream `HalTiltSensor` state machine and
   `ReaderUtils::detectPageTurn` do the rest).
 * AnimatedGIF's `MAX_WIDTH` limit matches upstream (3072).
-* Orientation modes other than Portrait are still untested on the host rotation; memory stats are
-  still constants (256 MB free); Wi-Fi has no WifiLock yet.
+* **Orientation** (Reader menu -> More -> Reading Orientation: Portrait, Landscape CW, Portrait
+  180°, Landscape CCW) is handled by the host: `nativeCopyFrame` maps the physical panel into the
+  logical frame for each orientation (`renderer.getOrientation()` is passed to `HalDisplay` every
+  loop), `nativeTouch` applies the inverse map, and `ReaderView` rotates landscape frames by ±90°
+  (turn the phone sideways to read) while the frame geometry swaps to 984×480. Verified on the
+  phone: switching to Landscape CW rotated the page, and a tap on the "Toggle Bookmark" row hit the
+  right entry (`Toggle bookmark at spine 1, page 2`).
+* Memory stats are still constants (256 MB free); Wi-Fi has no WifiLock yet.
 
 ### Phone settings that matter
 

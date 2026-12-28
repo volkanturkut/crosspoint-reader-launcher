@@ -432,6 +432,9 @@ void firmwareLoopOnce() {
   // Frontlight -> phone brightness + warmth: pick up changes that bypass the
   // firmware's own setters (web settings API, edge light swipes).
   Frontlight.sync();
+  // Tell the host which logical orientation the firmware renders in, so
+  // nativeCopyFrame/nativeTouch/frame size follow the reader's Orientation menu.
+  display.setHostOrientation(static_cast<uint8_t>(renderer.getOrientation()));
   activityManager.loop();
   delay(10);
 }
@@ -533,13 +536,25 @@ JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativePostKey(JNI
 }
 
 // Android MotionEvents are forwarded here with coordinates normalised on the
-// 480x800 portrait frame the phone shows. The firmware's native touch frame is
-// the physical 800x480 panel: phyX = portraitY, phyY = 1 - portraitX
-// (inverse of the rotation done in nativeCopyFrame and of tapToLogical()).
+// logical frame the host shows (its size depends on the firmware orientation:
+// portrait 480x984, landscape 984x480). This is the inverse of the mapping
+// nativeCopyFrame uses and of GfxRenderer::tapToLogical(), per orientation:
+//   0 Portrait:          phyX = 1 - ny, phyY = nx
+//   2 PortraitInverted:  phyX = ny,     phyY = 1 - nx
+//   1 LandscapeCW:       phyX = 1 - nx, phyY = 1 - ny
+//   3 LandscapeCCW:      phyX = nx,     phyY = ny
 JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeTouch(JNIEnv*, jclass, jint action, jfloat nx,
                                                                           jfloat ny) {
-  const float px = ny < 0.0f ? 0.0f : (ny > 1.0f ? 1.0f : ny);
-  const float py = 1.0f - (nx < 0.0f ? 0.0f : (nx > 1.0f ? 1.0f : nx));
+  const float cx = nx < 0.0f ? 0.0f : (nx > 1.0f ? 1.0f : nx);
+  const float cy = ny < 0.0f ? 0.0f : (ny > 1.0f ? 1.0f : ny);
+  float px = cy;      // Portrait (0): phyX = ny, phyY = 1 - nx
+  float py = 1.0f - cx;
+  switch (display.hostOrientation()) {
+    case 2: px = 1.0f - cy; py = cx; break;        // PortraitInverted: phyX = 1 - ny, phyY = nx
+    case 1: px = 1.0f - cx; py = 1.0f - cy; break; // LandscapeCW: phyX = 1 - nx, phyY = 1 - ny
+    case 3: px = cx; py = cy; break;               // LandscapeCCW: phyX = nx, phyY = ny
+    default: break;
+  }
   uint8_t a = HalGPIO::TOUCH_UP;
   switch (action) {
     case 0: a = HalGPIO::TOUCH_DOWN; break;
@@ -576,11 +591,19 @@ constexpr uint16_t kShadeWhite = gray565(255);
 // The portrait frame the host shows is the physical landscape panel rotated 90
 // degrees counter-clockwise: portrait width = panel height, portrait height =
 // panel width. The panel itself is sized to the phone's aspect ratio at startup.
+// Logical frame the host shows, per firmware orientation: portrait
+// (Portrait / PortraitInverted) is panelH x panelW (480x984); landscape
+// (LandscapeCW / LandscapeCCW) is panelW x panelH (984x480).
 JNIEXPORT jint JNICALL Java_com_crosspoint_reader_NativeBridge_nativeFrameWidth(JNIEnv*, jclass) {
-  return display.getDisplayHeight();
+  const uint8_t o = display.hostOrientation();
+  return (o == 1 || o == 3) ? display.getDisplayWidth() : display.getDisplayHeight();
 }
 JNIEXPORT jint JNICALL Java_com_crosspoint_reader_NativeBridge_nativeFrameHeight(JNIEnv*, jclass) {
-  return display.getDisplayWidth();
+  const uint8_t o = display.hostOrientation();
+  return (o == 1 || o == 3) ? display.getDisplayHeight() : display.getDisplayWidth();
+}
+JNIEXPORT jint JNICALL Java_com_crosspoint_reader_NativeBridge_nativeFrameOrientation(JNIEnv*, jclass) {
+  return display.hostOrientation();
 }
 
 // Sizes the logical panel to the phone screen: portrait logical width stays
@@ -617,59 +640,50 @@ JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeCopyFra
   const int W = display.getDisplayWidth();   // physical landscape width
   const int H = display.getDisplayHeight();  // physical landscape height
   const int WB = display.getDisplayWidthBytes();
-  if (info.format != ANDROID_BITMAP_FORMAT_RGB_565 || info.width != H || info.height != W) return JNI_FALSE;
+  const uint8_t orient = display.hostOrientation();
+  const bool landscape = (orient == 1 || orient == 3);
+  const int LW = landscape ? W : H;  // logical frame width  (the bitmap's width)
+  const int LH = landscape ? H : W;  // logical frame height (the bitmap's height)
+  if (info.format != ANDROID_BITMAP_FORMAT_RGB_565 || info.width != LW || info.height != LH) return JNI_FALSE;
   void* pixels = nullptr;
   if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
   const uint8_t* fb = display.getFrameBuffer();
   const bool inverted = display.isInverted();
-  // 16-level gray UI frame (packed 4 bits per pixel, high nibble = left pixel,
-  // 0 = paper .. 15 = ink). The firmware already applied night-mode inversion
-  // while composing, so the nibbles are presented as they are.
-  if (display.gray16FrameActive() && display.gray16Frame()) {
-    const uint8_t* g16 = display.gray16Frame();
-    if ((W & 1) == 0) {
-      for (int outY = 0; outY < W; outY++) {
-        auto* row = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(pixels) + outY * info.stride);
-        const int inX = outY;
-        for (int outX = 0; outX < H; outX++) {
-          const int inY = H - 1 - outX;
-          const uint32_t p = static_cast<uint32_t>(inY) * W + inX;
-          const uint8_t byte = g16[p >> 1];
-          const int level = (p & 1) ? (byte & 0x0F) : (byte >> 4);
-          row[outX] = gray565(static_cast<uint8_t>((255 * (15 - level) + 7) / 15));
-        }
-      }
-      AndroidBitmap_unlockPixels(env, bitmap);
-      return JNI_TRUE;
-    }
-  }
-  // When the last display refresh was a grayscale overlay, the firmware handed
-  // us the BW base + LSB/MSB mask planes; composite them into 4 shades
-  // (black / dark / light / white) so anti-aliased text and grayscale images
-  // look like they do on the e-paper panel. Otherwise present the BW frame.
   const bool gray = display.grayFrameActive();
   const uint8_t* base = gray ? display.grayBase() : fb;
   const uint8_t* lsb = gray ? display.grayLsb() : nullptr;
   const uint8_t* msb = gray ? display.grayMsb() : nullptr;
-  if (base) {
-    // Rotate 90 degrees counter-clockwise: landscape framebuffer -> portrait
-    // bitmap (the same mapping the SDK's PBM writer uses).
-    for (int outY = 0; outY < W; outY++) {
-      auto* row = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(pixels) + outY * info.stride);
-      const int inX = outY;
-      const int inByte = inX >> 3;
-      const uint8_t inMask = static_cast<uint8_t>(1u << (7 - (inX & 7)));
-      for (int outX = 0; outX < H; outX++) {
-        const int inY = H - 1 - outX;
-        const int idx = inY * WB + inByte;
-        const bool baseWhite = (base[idx] & inMask) != 0;
-        uint16_t shade;
+  const bool gray16 = display.gray16FrameActive() && display.gray16Frame() != nullptr;
+  const uint8_t* g16 = gray16 ? display.gray16Frame() : nullptr;
+  // GfxRenderer::tapToLogical() maps logical -> physical; this is its inverse
+  // in pixels, per orientation (LW/LH are the logical frame's dimensions):
+  //   0 Portrait:          px = ly,       py = H - 1 - lx
+  //   2 PortraitInverted:  px = W - 1 - ly, py = lx
+  //   1 LandscapeCW:       px = W - 1 - lx, py = H - 1 - ly
+  //   3 LandscapeCCW:      px = lx,       py = ly
+  for (int ly = 0; ly < LH; ly++) {
+    auto* row = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(pixels) + ly * info.stride);
+    for (int lx = 0; lx < LW; lx++) {
+      int px, py;
+      switch (orient) {
+        case 2: px = W - 1 - ly; py = lx; break;
+        case 1: px = W - 1 - lx; py = H - 1 - ly; break;
+        case 3: px = lx; py = ly; break;
+        default: px = ly; py = H - 1 - lx; break;  // Portrait
+      }
+      uint16_t shade;
+      if (gray16) {
+        const uint32_t p = static_cast<uint32_t>(py) * W + px;
+        const uint8_t byte = g16[p >> 1];
+        const int level = (p & 1) ? (byte & 0x0F) : (byte >> 4);  // 0 paper .. 15 ink (already night-mode aware)
+        shade = gray565(static_cast<uint8_t>((255 * (15 - level) + 7) / 15));
+      } else if (base) {
+        const int idx = py * WB + (px >> 3);
+        const uint8_t mask = static_cast<uint8_t>(1u << (7 - (px & 7)));
+        const bool baseWhite = (base[idx] & mask) != 0;
         if (gray && lsb && msb) {
-          // GfxRenderer's overlay planes (grayPlanePixel()): in the LSB plane a
-          // pixel is set for the dark level, in the MSB plane for dark or light.
-          // (LSB, MSB) = 11 dark, 01 light, 00 = take black/white from the base.
-          const bool maskL = (lsb[idx] & inMask) != 0;
-          const bool maskM = (msb[idx] & inMask) != 0;
+          const bool maskL = (lsb[idx] & mask) != 0;
+          const bool maskM = (msb[idx] & mask) != 0;
           if (maskL && maskM)
             shade = kShadeDark;
           else if (!maskL && maskM)
@@ -680,7 +694,6 @@ JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeCopyFra
           shade = baseWhite ? kShadeWhite : kShadeBlack;
         }
         if (inverted) {
-          // Night mode: invert luminance (white <-> black, dark <-> light).
           if (shade == kShadeBlack)
             shade = kShadeWhite;
           else if (shade == kShadeWhite)
@@ -690,8 +703,10 @@ JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeCopyFra
           else if (shade == kShadeLight)
             shade = kShadeDark;
         }
-        row[outX] = shade;
+      } else {
+        shade = kShadeWhite;
       }
+      row[lx] = shade;
     }
   }
   AndroidBitmap_unlockPixels(env, bitmap);

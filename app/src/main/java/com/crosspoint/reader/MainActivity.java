@@ -264,9 +264,13 @@ public class MainActivity extends Activity {
     /** Software-drawn surface view presenting the firmware framebuffer. */
     static class ReaderView extends View {
         final Paint paint = new Paint();
-        final Rect dst = new Rect();
-        Bitmap frame; // 480x800 portrait RGB_565 frame filled by native
+        final Rect dst = new Rect();       // draw rect in the view (before rotation)
+        final android.graphics.Matrix drawMatrix = new android.graphics.Matrix();
+        final android.graphics.Matrix touchMatrix = new android.graphics.Matrix();
+        Bitmap frame; // logical frame (portrait or landscape) filled by native
         float appliedWarmth = -1f;
+        int appliedOrientation = -1;
+        int appliedFrameW = -1, appliedFrameH = -1;
 
         ReaderView(Context context) {
             super(context);
@@ -277,8 +281,8 @@ public class MainActivity extends Activity {
             paint.setAntiAlias(false);
             setOnTouchListener((v, ev) -> {
                 // Forward the full gesture (down / move / up / cancel) to the firmware,
-                // normalised against the 480x800 frame rectangle so it maps to the
-                // firmware's own panel coordinates regardless of the phone's display.
+                // normalised on the logical frame (portrait or landscape) so it maps
+                // onto the firmware's panel coordinates whatever the reader orientation.
                 final int action = ev.getActionMasked();
                 int nativeAction = -1;
                 if (action == MotionEvent.ACTION_DOWN) nativeAction = NativeBridge.TOUCH_DOWN;
@@ -286,8 +290,10 @@ public class MainActivity extends Activity {
                 else if (action == MotionEvent.ACTION_UP) nativeAction = NativeBridge.TOUCH_UP;
                 else if (action == MotionEvent.ACTION_CANCEL) nativeAction = NativeBridge.TOUCH_CANCEL;
                 if (nativeAction < 0) return true;
-                float x = (ev.getX() - dst.left) / Math.max(1, dst.width());
-                float y = (ev.getY() - dst.top) / Math.max(1, dst.height());
+                float[] pt = {ev.getX(), ev.getY()};
+                touchMatrix.mapPoints(pt);
+                float x = (pt[0] - dst.left) / Math.max(1, dst.width());
+                float y = (pt[1] - dst.top) / Math.max(1, dst.height());
                 x = Math.max(0f, Math.min(1f, x));
                 y = Math.max(0f, Math.min(1f, y));
                 NativeBridge.postTouch(nativeAction, x, y);
@@ -295,21 +301,42 @@ public class MainActivity extends Activity {
             });
         }
 
-        @Override
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-            super.onSizeChanged(w, h, oldw, oldh);
-            // Fit the firmware frame's aspect into the screen, centred (the frame
-            // was sized to this display, so it fills the panel edge to edge).
-            final float aspect = NativeBridge.frameHeight / (float) NativeBridge.frameWidth;
-            int dw = w;
-            int dh = Math.round(w * aspect);
-            if (dh > h) {
-                dh = h;
-                dw = Math.round(h / aspect);
+        /** Fits the logical frame into the view and sets the rotation for landscape modes. */
+        private void updateGeometry(int w, int h) {
+            final int fw = Math.max(1, NativeBridge.frameWidth);
+            final int fh = Math.max(1, NativeBridge.frameHeight);
+            final int orient = NativeBridge.frameOrientation;
+            final boolean landscape = (orient == 1 || orient == 3);
+            // Area available to the unrotated frame; landscape frames are rotated 90
+            // degrees to lie along the phone's long side (turn the phone to read).
+            final int availW = landscape ? h : w;
+            final int availH = landscape ? w : h;
+            final float aspect = fh / (float) fw;
+            int dw = availW;
+            int dh = Math.round(availW * aspect);
+            if (dh > availH) {
+                dh = availH;
+                dw = Math.round(availH / aspect);
             }
             int left = (w - dw) / 2;
             int top = (h - dh) / 2;
             dst.set(left, top, left + dw, top + dh);
+            drawMatrix.reset();
+            touchMatrix.reset();
+            if (landscape) {
+                final float rot = (orient == 1) ? 90f : -90f;
+                drawMatrix.setRotate(rot, w / 2f, h / 2f);
+                touchMatrix.setRotate(-rot, w / 2f, h / 2f);
+            }
+            appliedOrientation = orient;
+            appliedFrameW = fw;
+            appliedFrameH = fh;
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            updateGeometry(w, h);
         }
 
         @Override
@@ -334,12 +361,28 @@ public class MainActivity extends Activity {
                 }
             }
             if (NativeBridge.isRunning()) {
+                // The reader's Orientation menu can switch to landscape/upside-down
+                // while running: pick up new frame geometry from native.
+                NativeBridge.refreshFrameGeometry();
+                if (appliedOrientation != NativeBridge.frameOrientation
+                        || appliedFrameW != NativeBridge.frameWidth
+                        || appliedFrameH != NativeBridge.frameHeight) {
+                    updateGeometry(getWidth(), getHeight());
+                }
                 if (frame == null || frame.getWidth() != NativeBridge.frameWidth
-                        || frame.getHeight() != NativeBridge.frameHeight) {
+                        || frame.getHeight() != NativeBridge.frameHeight
+                        || frame.getConfig() != Bitmap.Config.RGB_565) {
                     frame = Bitmap.createBitmap(NativeBridge.frameWidth, NativeBridge.frameHeight, Bitmap.Config.RGB_565);
                 }
                 if (NativeBridge.copyFrame(frame)) {
-                    canvas.drawBitmap(frame, null, dst, paint);
+                    if (NativeBridge.frameOrientation == 0 || NativeBridge.frameOrientation == 2) {
+                        canvas.drawBitmap(frame, null, dst, paint);
+                    } else {
+                        canvas.save();
+                        canvas.concat(drawMatrix);
+                        canvas.drawBitmap(frame, null, dst, paint);
+                        canvas.restore();
+                    }
                     return;
                 }
             }

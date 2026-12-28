@@ -11,9 +11,12 @@ final class NativeBridge {
 
     static final int FRAME_W = 480;
     static final int FRAME_H = 800;
-    // Portrait frame size the native panel was sized to (aspect of this screen).
+    // Logical frame the host shows; sized to this screen's aspect ratio, and
+    // swapped when the firmware renders in a landscape orientation.
     static volatile int frameWidth = FRAME_W;
     static volatile int frameHeight = FRAME_H;
+    // GfxRenderer::Orientation: 0 Portrait, 1 LandscapeCW, 2 PortraitInverted, 3 LandscapeCCW.
+    static volatile int frameOrientation = 0;
 
     // Key ids shared with native/src/app.cpp.
     static final int KEY_HOME = 0;
@@ -159,6 +162,23 @@ final class NativeBridge {
     private static native void nativeSetScreenMetrics(int w, int h);
     private static native int nativeFrameWidth();
     private static native int nativeFrameHeight();
+    private static native int nativeFrameOrientation();
+
+    /** Refreshes frame geometry from native (changes with the reader's Orientation). */
+    static void refreshFrameGeometry() {
+        if (!started) return;
+        try {
+            int o = nativeFrameOrientation();
+            int w = nativeFrameWidth();
+            int h = nativeFrameHeight();
+            if (w > 0 && h > 0) {
+                frameOrientation = o;
+                frameWidth = w;
+                frameHeight = h;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
     private static native boolean nativeStart(String filesDir, String cacheDir);
     private static native void nativeSetForeground(boolean foreground);
     private static native void nativePostKey(int key, boolean down);
