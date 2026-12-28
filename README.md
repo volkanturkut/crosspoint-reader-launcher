@@ -227,7 +227,12 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   (turn the phone sideways to read) while the frame geometry swaps to 984×480. Verified on the
   phone: switching to Landscape CW rotated the page, and a tap on the "Toggle Bookmark" row hit the
   right entry (`Toggle bookmark at spine 1, page 2`).
-* Memory stats are still constants (256 MB free); Wi-Fi has no WifiLock yet.
+* Memory stats are real: `HalMemory` and `ESP.getFreeHeap()` read `MemAvailable`/`MemTotal` from
+  `/proc/meminfo` (cached 1 s / 500 ms), so `GET /api/status` shows e.g. `freeHeap=2453155840` on a
+  4 GB phone instead of a constant.
+* A `WifiManager.WifiLock` (`WIFI_MODE_FULL_HIGH_PERF`) is held while the firmware has Wi-Fi on
+  (`CrossPointWifi: WifiLock held` on begin/join, `WifiLock released` on disconnect), so uploads
+  and downloads do not stall when the screen dims.
 
 ### Phone settings that matter
 

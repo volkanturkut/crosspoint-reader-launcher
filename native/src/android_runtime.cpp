@@ -40,10 +40,45 @@ void delayMicroseconds(uint32_t us) { delay((us + 999) / 1000); }
 void yield() {}
 
 EspClass ESP;
-uint32_t EspClass::getFreeHeap() const { return 256u * 1024u * 1024u; }
-uint32_t EspClass::getMaxAllocHeap() const { return 64u * 1024u * 1024u; }
-uint32_t EspClass::getMinFreeHeap() const { return 128u * 1024u * 1024u; }
-uint32_t EspClass::getHeapSize() const { return 512u * 1024u * 1024u; }
+
+// Real phone memory: MemTotal / MemAvailable from /proc/meminfo, cached 500 ms.
+namespace {
+struct ProcMem {
+  uint64_t total;
+  uint64_t available;
+};
+ProcMem procMem() {
+  static std::atomic<uint64_t> cachedAtUs{0};
+  static std::atomic<uint64_t> total{0};
+  static std::atomic<uint64_t> avail{0};
+  const uint64_t nowUs = nowNs() / 1000ull;
+  const uint64_t at = cachedAtUs.load(std::memory_order_relaxed);
+  if (at != 0 && nowUs - at < 500000ull) return {total.load(std::memory_order_relaxed), avail.load(std::memory_order_relaxed)};
+  uint64_t t = 0, a = 0;
+  FILE* f = std::fopen("/proc/meminfo", "rb");
+  if (f) {
+    char line[160];
+    while (std::fgets(line, sizeof(line), f)) {
+      unsigned long kb = 0;
+      if (std::sscanf(line, "MemTotal: %lu kB", &kb) == 1) t = static_cast<uint64_t>(kb) * 1024ull;
+      else if (std::sscanf(line, "MemAvailable: %lu kB", &kb) == 1) a = static_cast<uint64_t>(kb) * 1024ull;
+    }
+    std::fclose(f);
+  }
+  if (t == 0) t = 256ull * 1024ull * 1024ull;
+  if (a == 0 || a > t) a = t;
+  total.store(t, std::memory_order_relaxed);
+  avail.store(a, std::memory_order_relaxed);
+  cachedAtUs.store(nowUs, std::memory_order_relaxed);
+  return {t, a};
+}
+uint32_t clamp32(uint64_t v) { return v > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<uint32_t>(v); }
+}  // namespace
+
+uint32_t EspClass::getFreeHeap() const { return clamp32(procMem().available); }
+uint32_t EspClass::getMaxAllocHeap() const { return clamp32(procMem().available / 2); }
+uint32_t EspClass::getMinFreeHeap() const { return clamp32(procMem().available); }
+uint32_t EspClass::getHeapSize() const { return clamp32(procMem().total); }
 uint32_t EspClass::getCpuFreqMHz() const { return 180; }
 const char* EspClass::getChipModel() const { return "Android"; }
 uint32_t EspClass::getChipRevision() const { return 1; }

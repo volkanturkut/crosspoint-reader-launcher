@@ -423,6 +423,7 @@ final class WifiBridge {
             state = WL_CONNECTED;
             requestedSsid = ssid;
             requested = true;
+            acquireWifiLock();
             return true;
         }
         if (Build.VERSION.SDK_INT < 29) {
@@ -461,6 +462,7 @@ final class WifiBridge {
                 }
                 updateRequestedFrom(network);
                 state = WL_CONNECTED;
+                acquireWifiLock();
                 Log.i(TAG, "joined " + requestedSsid + " ip=" + requestedIp);
             }
             @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
@@ -517,8 +519,37 @@ final class WifiBridge {
         state = WL_DISCONNECTED;
     }
 
+    // WifiLock: keeps the radio in full-power mode while the firmware thinks
+    // Wi-Fi is "on" (the ESP32 runs WIFI_PS_NONE during transfers; Android would
+    // otherwise let the radio sleep when the screen dims, stalling uploads).
+    private static WifiManager.WifiLock wifiLock;
+
+    private static void acquireWifiLock() {
+        if (wifiManager == null) return;
+        try {
+            if (wifiLock == null) {
+                wifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CrossPoint WiFi");
+                wifiLock.setReferenceCounted(false);
+            }
+            if (!wifiLock.isHeld()) {
+                wifiLock.acquire();
+                Log.i(TAG, "WifiLock held");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "WifiLock acquire failed", e);
+        }
+    }
+
+    private static void releaseWifiLock() {
+        if (wifiLock != null && wifiLock.isHeld()) {
+            wifiLock.release();
+            Log.i(TAG, "WifiLock released");
+        }
+    }
+
     private static void releaseRequest() {
         ConnectivityManager cm = connManager;
+        releaseWifiLock();
         if (requestCallback != null) {
             try {
                 cm.unregisterNetworkCallback(requestCallback);
