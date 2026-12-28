@@ -9,6 +9,8 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.Build;
@@ -54,6 +56,7 @@ public class MainActivity extends Activity {
         });
         WifiBridge.init(this);
         ImuBridge.init(this);
+        BrightnessBridge.init(this);
         startBatteryUpdates();
         NativeBridge.start(this);
         requestHomeRoleIfNeeded();
@@ -135,6 +138,7 @@ public class MainActivity extends Activity {
         super.onResume();
         instance = this;
         NativeBridge.setForeground(true);
+        BrightnessBridge.reapply();
         if (readerView != null) readerView.invalidate();
     }
 
@@ -182,6 +186,11 @@ public class MainActivity extends Activity {
         WifiBridge.onPermissionsResult();
     }
 
+    /** Called by BrightnessBridge after the window brightness / warmth changed. */
+    void onLightChanged() {
+        if (readerView != null) readerView.invalidate();
+    }
+
     /** Called from native when a new firmware frame is ready. */
     public void onFrameReady() {
         if (readerView != null) readerView.invalidate();
@@ -202,6 +211,7 @@ public class MainActivity extends Activity {
         final Paint paint = new Paint();
         final Rect dst = new Rect();
         Bitmap frame; // 480x800 portrait RGB_565 frame filled by native
+        float appliedWarmth = -1f;
 
         ReaderView(Context context) {
             super(context);
@@ -245,6 +255,25 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            // Warmth: the firmware's frontlight colour temperature drives an
+            // amber tint over the page (0 = neutral, 100 = strongest warm).
+            final float warm = BrightnessBridge.warmthPercent() / 100f;
+            if (warm != appliedWarmth) {
+                appliedWarmth = warm;
+                if (warm <= 0.001f) {
+                    paint.setColorFilter(null);
+                } else {
+                    final float r = 1f + 0.10f * warm;
+                    final float g = 1f - 0.06f * warm;
+                    final float b = 1f - 0.50f * warm;
+                    ColorMatrix cm = new ColorMatrix(new float[]{
+                            r, 0, 0, 0, 0,
+                            0, g, 0, 0, 0,
+                            0, 0, b, 0, 0,
+                            0, 0, 0, 1, 0});
+                    paint.setColorFilter(new ColorMatrixColorFilter(cm));
+                }
+            }
             if (NativeBridge.isRunning()) {
                 if (frame == null) {
                     frame = Bitmap.createBitmap(NativeBridge.FRAME_W, NativeBridge.FRAME_H, Bitmap.Config.RGB_565);

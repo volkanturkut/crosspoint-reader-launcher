@@ -171,6 +171,9 @@ void initTlsBridgeJni(JNIEnv* env);
 // hal/HalTiltSensor.cpp: JavaVM and JNI hooks for ImuBridge.java (gyroscope).
 void setImuBridgeVm(JavaVM* vm);
 void initImuBridgeJni(JNIEnv* env);
+// hal/HalFrontlight.cpp: JavaVM and JNI hooks for BrightnessBridge.java.
+void setBrightnessBridgeVm(void* vm);
+void initBrightnessBridgeJni(void* env);
 
 namespace {
 
@@ -271,7 +274,7 @@ void firmwareSetup() {
   pluginevents::refreshSubscriptions();
   trustedtime::init();
   bleturner::begin(pt::host, SETTINGS.ble);
-  Frontlight.begin(SETTINGS.frontlightBrightness, SETTINGS.frontlightWarmth, false);
+  Frontlight.begin(SETTINGS.frontlightBrightness, SETTINGS.frontlightWarmth, SETTINGS.frontlightOn != 0);
   LOG_DBG("MAIN", "Starting CrossPoint version " CROSSPOINT_VERSION);
 
   setupDisplayAndFonts(false);
@@ -343,6 +346,9 @@ void firmwareLoopOnce() {
   // state machine polls the phone gyroscope only while tilt is enabled and a
   // reader is open; the reader consumes the events through ReaderUtils.
   halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+  // Frontlight -> phone brightness + warmth: pick up changes that bypass the
+  // firmware's own setters (web settings API, edge light swipes).
+  Frontlight.sync();
   activityManager.loop();
   delay(10);
 }
@@ -383,11 +389,13 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   setWifiBridgeVm(vm);
   setTlsBridgeVm(vm);
   setImuBridgeVm(vm);
+  setBrightnessBridgeVm(vm);
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
   initWifiBridgeJni(env);
   initTlsBridgeJni(env);
   initImuBridgeJni(env);
+  initBrightnessBridgeJni(env);
   jclass local = env->FindClass("com/crosspoint/reader/MainActivity");
   if (local) {
     g_activityClass = static_cast<jclass>(env->NewGlobalRef(local));
