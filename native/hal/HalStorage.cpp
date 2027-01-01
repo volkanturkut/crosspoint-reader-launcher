@@ -191,6 +191,35 @@ bool HalStorage::rmdir(const char* path) {
 }
 
 namespace {
+// SDCardManager::removeDir() deletes a directory and all of its contents; the
+// web font delete (FontInstaller::deleteFamily), cache clearing and WebDAV
+// DELETE rely on that. POSIX rmdir() alone only removes an empty directory.
+bool removeTree(const std::string& path) {
+  struct stat st;
+  if (::lstat(path.c_str(), &st) != 0) return false;
+  if (!S_ISDIR(st.st_mode)) return ::unlink(path.c_str()) == 0;
+  DIR* d = ::opendir(path.c_str());
+  if (!d) return false;
+  bool ok = true;
+  struct dirent* ent;
+  while ((ent = ::readdir(d)) != nullptr) {
+    if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+    if (!removeTree(path + "/" + ent->d_name)) ok = false;
+  }
+  ::closedir(d);
+  if (::rmdir(path.c_str()) != 0) ok = false;
+  return ok;
+}
+}  // namespace
+
+bool HalStorage::removeDir(const char* path) {
+  std::lock_guard<std::mutex> lock(g_storageMutex);
+  const std::string hp = hostPath(path ? path : "");
+  if (hp.empty() || hp == "/") return false;
+  return removeTree(hp);
+}
+
+namespace {
 struct FileImpl {
   FILE* f = nullptr;
   DIR* dir = nullptr;

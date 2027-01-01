@@ -164,6 +164,23 @@ headers (`scripts/build_html.py`) during configure.
     return to CrossPoint).
   * The firmware's hot-spot file transfers, WebDAV, settings API and the WebSocket fast upload work
     in both modes.
+  * **Web font manager**: the File Transfer web UI (`Fonts` tab, or the JSON API) uploads a TTF/OTF
+    for a family with `POST /api/fonts/upload` (multipart `family` + `file`) and deletes it with
+    `POST /api/fonts/delete {"family":"…"}`; both are listed by `GET /api/fonts`. The same SDK
+    fonts also appear under reader **Text Settings → Font** and load on demand. Two host shims were
+    needed (in `native/`, no upstream changes): `webserver_impl.cpp` now returns the multipart
+    lookahead bytes after a boundary to the stream (upstream's `readDataUntilDelim` consumed them,
+    which truncated a `family`+`file` upload and broke every multipart POST with a field before the
+    file), and `HalStorage::removeDir` is recursive like `SDCardManager::removeDir` (upstream's
+    `FontInstaller::deleteFamily` uses `removeDir`, while `HalStorage::rmdir` maps to POSIX `rmdir`
+    and failed on the non-empty family dir). Verified on the phone: `curl -F family=DemoFamily -F
+    file=@DejaVuSans.ttf;filename=DemoFamily-Regular.ttf http://<phone>:8080/api/fonts/upload` →
+    `{"ok":true}`, `/sdcard/CrossPoint/.fonts/DemoFamily/DemoFamily-Regular.ttf` stored, `DemoFamily`
+    shown in Text Settings (`60-web-font-uploaded-text-settings.png`) and selected as the reader font
+    (`SDFS/DBG: Streaming TTF /.fonts/DemoFamily/DemoFamily-Regular.ttf (739 KB)` → `Loaded TTF font:
+    DemoFamily @ 18pt`, `61-reader-using-uploaded-font.png`); deleting the family returned
+    `{"ok":true}` and removed the folder, and the reader fell back to `DejaVuSans`
+    (`62-reader-font-restored-dejavusans.png`).
 * Calibre Wireless: Home → File Transfer → Calibre Wireless → pick the network → the screen shows
   the setup instructions and status. Calibre on the PC (tested with Calibre 9.20 + CrossPoint Reader
   plugin v0.2.10, https://github.com/crosspoint-reader/calibre-plugins) auto-discovers the phone
@@ -230,6 +247,8 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   `/storage/emulated/0/CrossPoint`; while the grant is missing the firmware keeps using the
   app-private dir as before. File Transfer (web UI/WebDAV), Calibre and adb keep working on the
   new path.
+* Web font upload/delete (`/api/fonts/upload`, `/api/fonts/delete`) works on the phone via the File
+  Transfer web UI/API, including the multipart lookahead and recursive-`removeDir` host fixes.
 * Calibre Wireless: works end to end through the Calibre GUI (Calibre 9.20, CrossPoint Reader
   plugin v0.2.10, "Send to device" verified; see "Using it with books"). The upstream plugin assumes
   HTTP port 80; `tools/patch_calibre_plugin.py` adapts it to the 8080/8081 Android ports (the

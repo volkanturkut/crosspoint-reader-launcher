@@ -197,6 +197,17 @@ struct WebServer::Impl {
   bool chunkDone = false;
   bool haveBody = false;
 
+  // Pushes lookahead bytes back in front of the unread socket buffer (the
+  // multipart parser reads past a part delimiter to detect it).
+  void unread(const std::string& s) {
+    if (s.empty()) return;
+    if (rxPos == 0) {
+      rx.insert(0, s);
+    } else {
+      rx.insert(rxPos, s);
+    }
+  }
+
   void reset() {
     rx.clear();
     rxPos = 0;
@@ -679,7 +690,13 @@ void WebServer::_parseMultipart(const String& boundaryStr) {
     if (!headersDone) return;
 
     // ---- part data up to "\r\n--boundary"
-    auto readDataUntilDelim = [&](const std::function<bool(const char*, size_t)>& sink) -> bool {
+    // `leftover` receives whatever was read past the delimiter (the tail
+    // "\r\n" / "--" and the next part's headers); it must be pushed back into
+    // the socket reader, otherwise the next part (e.g. the file part after the
+    // "family" text field of /api/fonts/upload) starts misaligned.
+    auto readDataUntilDelim = [&](const std::function<bool(const char*, size_t)>& sink,
+                                  std::string& leftover) -> bool {
+      leftover.clear();
       std::string pending;
       while (true) {
         // Keep enough lookahead that a delimiter split across reads is found.
@@ -697,6 +714,7 @@ void WebServer::_parseMultipart(const String& boundaryStr) {
         }
         if (pos > 0 && !sink(pending.data(), pos)) return false;
         pending.erase(0, pos + bodyDelim.size());
+        leftover.swap(pending);
         return true;
       }
     };
@@ -731,8 +749,11 @@ void WebServer::_parseMultipart(const String& boundaryStr) {
         }
         return true;
       };
-      if (!readDataUntilDelim(sink)) {
+      std::string leftover;
+      if (!readDataUntilDelim(sink, leftover)) {
         aborted = true;
+      } else {
+        _impl->unread(leftover);
       }
       if (!aborted && carry > 0) {
         up.currentSize = carry;
@@ -750,7 +771,9 @@ void WebServer::_parseMultipart(const String& boundaryStr) {
         if (value.size() < 65536) value.append(data, len);
         return true;
       };
-      if (!readDataUntilDelim(sink)) return;
+      std::string leftover;
+      if (!readDataUntilDelim(sink, leftover)) return;
+      _impl->unread(leftover);
       _addArg(_currentArgs, _currentArgCount, String(name.c_str()), String(value.c_str()));
     }
 

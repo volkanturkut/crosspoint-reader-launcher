@@ -87,7 +87,8 @@ class HalStorage {
   bool rename(const char* oldPath, const char* newPath);
   bool replaceFile(const char* tmpPath, const char* path);
   bool rmdir(const char* path);
-  bool removeDir(const char* path) { return rmdir(path); }
+  // Recursive: removes the directory and everything below it (SDCardManager::removeDir).
+  bool removeDir(const char* path);
 
   bool openFileForRead(const char* moduleName, const char* path, HalFile& file);
   bool openFileForRead(const char* moduleName, const std::string& path, HalFile& file);
