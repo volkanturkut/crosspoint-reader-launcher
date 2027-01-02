@@ -78,7 +78,7 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
   X25519) instead of wolfSSL. The web plugin crypto API was exercised against it on device
   (`sha256("abc")`, AES-CBC encrypt/decrypt round-trip). Device-key enrollment (`lcpdevice`) still
   needs upstream's CI-injected release key, so only passphrase/LCPL unlocks can work there.
-* Version string `2.2.1-android` (single source: `cpVersion` in `app/build.gradle.kts`,
+* Version string `2.2.2-android` (single source: `cpVersion` in `app/build.gradle.kts`,
   overridable with `-PcrosspointVersion=<tag>`; the release workflow passes the tag so
   `CROSSPOINT_VERSION` always equals the GitHub release tag and "Check for Updates" says the
   installed build is current after updating).
@@ -315,6 +315,14 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   levels. Verified on the phone with `screenInverted=1` on Home, Settings, Library, File Transfer
   and the reader (screenshots 69–71), toggled both on-device (Display → Night Mode flips the
   screen immediately, persisted to `settings.json`) and through the web API.
+* **Full-bleed panel in both polarities** (2.2.2): the native frame height is rounded to a
+  multiple of 8 (480x984 for the 1080x2220 panel), so `updateGeometry()` left a 3 px bar at top
+  and bottom that stayed white (`View` background) — visible as white lines on Home/Settings in
+  night mode. `ReaderView.updateGeometry` now stretches the frame into an aspect gap of ≤ 8 px
+  (no bars), and the view background follows the firmware polarity
+  (`NativeBridge.isInverted()` → black in night mode) for devices where letterboxing remains.
+  Verified on the phone: rows 0–2 and 2217–2219 are `rgb=0,0,0` with `screenInverted=1` and
+  `rgb=255,255,255` with `screenInverted=0` on Home and File Transfer (screenshot 77).
 * **Web settings repaint at once**: `POST /api/settings` now calls
   `activityManager.requestUpdate()` after applying settings, so night mode/theme changes from the
   browser show on the phone without touching it (`Applied 1 setting(s)` → screen flips within

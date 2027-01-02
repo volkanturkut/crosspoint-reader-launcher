@@ -333,6 +333,7 @@ public class MainActivity extends Activity {
         final android.graphics.Matrix touchMatrix = new android.graphics.Matrix();
         Bitmap frame; // logical frame (portrait or landscape) filled by native
         float appliedWarmth = -1f;
+        int appliedBg = Color.WHITE;
         int appliedOrientation = -1;
         int appliedFrameW = -1, appliedFrameH = -1;
 
@@ -456,9 +457,16 @@ public class MainActivity extends Activity {
             final float aspect = fh / (float) fw;
             int dw = availW;
             int dh = Math.round(availW * aspect);
+            // The native frame height is rounded to a multiple of 8 (480x984 for a
+            // 1080x2220 screen), leaving a 3 px sliver at top and bottom. Absorb
+            // that rounding gap so the frame covers the whole panel (a 0.3 %
+            // scale difference, invisible) instead of showing background bars
+            // that stayed white in night mode.
+            if (Math.abs(dh - availH) <= 8) dh = availH;
             if (dh > availH) {
                 dh = availH;
                 dw = Math.round(availH / aspect);
+                if (Math.abs(dw - availW) <= 8) dw = availW;
             }
             int left = (w - dw) / 2;
             int top = (h - dh) / 2;
@@ -483,6 +491,15 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            // Letterbox bars (devices whose aspect differs from the frame) match
+            // the page polarity: white paper normally, black in night mode.
+            if (NativeBridge.isRunning()) {
+                final int bg = NativeBridge.isInverted() ? Color.BLACK : Color.WHITE;
+                if (bg != appliedBg) {
+                    appliedBg = bg;
+                    setBackgroundColor(bg);
+                }
+            }
             // Warmth: the firmware's frontlight colour temperature drives an
             // amber tint over the page (0 = neutral, 100 = strongest warm).
             final float warm = BrightnessBridge.warmthPercent() / 100f;

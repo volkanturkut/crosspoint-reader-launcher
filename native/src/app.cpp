@@ -580,6 +580,10 @@ JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetTimezone
   g_androidUtcOffsetMinutes = static_cast<int>(minutes);
 }
 
+JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeIsInverted(JNIEnv*, jclass) {
+  return display.isInverted() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeStart(JNIEnv* env, jclass, jstring filesDir,
                                                                                jstring) {
   if (g_running.load()) return JNI_TRUE;

@@ -199,6 +199,12 @@ final class NativeBridge {
     private static native int nativeFrameWidth();
     private static native int nativeFrameHeight();
     private static native int nativeFrameOrientation();
+    private static native boolean nativeIsInverted();
+
+    /** True while the firmware is in night mode (inverted output polarity). */
+    static boolean isInverted() {
+        return started && nativeIsInverted();
+    }
 
     /** Refreshes frame geometry from native (changes with the reader's Orientation). */
     static void refreshFrameGeometry() {

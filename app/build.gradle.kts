@@ -6,7 +6,7 @@ plugins {
 // release tag, because OtaUpdater::isUpdateNewer() compares the latest release
 // tag against CROSSPOINT_VERSION compiled into the native library. Override
 // with -PcrosspointVersion=<tag> (the release workflow passes the tag).
-val cpVersion = (project.findProperty("crosspointVersion") as String?) ?: "2.2.1-android"
+val cpVersion = (project.findProperty("crosspointVersion") as String?) ?: "2.2.2-android"
 
 android {
     namespace = "com.crosspoint.reader"
@@ -19,7 +19,7 @@ android {
         targetSdk = 35
         // Bump on every release: Android's installer requires a non-decreasing
         // versionCode to update an installed build.
-        versionCode = 6
+        versionCode = 7
         versionName = cpVersion
 
         ndk {
