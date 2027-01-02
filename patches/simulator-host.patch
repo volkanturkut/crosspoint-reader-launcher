@@ -1,0 +1,57 @@
+diff --git a/src/HalDisplay.h b/src/HalDisplay.h
+index b83b512..9eb7791 100644
+--- a/src/HalDisplay.h
++++ b/src/HalDisplay.h
+@@ -3,6 +3,33 @@
+ #include <BoardConfig.h>
+ #include <EInkDisplay.h>
+ 
++// Match the current firmware lib/hal/HalDisplay.h flags so the host build sees
++// the same UI-scale / gray-UI defaults (the simulator replaces the device HAL).
++#ifndef CROSSPOINT_GRAY_UI
++#if defined(FREEINK_HAS_GRAY16) && FREEINK_DEVICE_METALIO_EINK4_PLUS
++#define CROSSPOINT_GRAY_UI 1
++#else
++#define CROSSPOINT_GRAY_UI 0
++#endif
++#endif
++#ifndef CROSSPOINT_GRAY16_TUNING
++#define CROSSPOINT_GRAY16_TUNING 0
++#endif
++#ifndef CROSSPOINT_UI_SCALE
++#if FREEINK_DEVICE_METALIO_EINK4_PLUS
++#define CROSSPOINT_UI_SCALE 1
++#else
++#define CROSSPOINT_UI_SCALE 0
++#endif
++#endif
++#ifndef CROSSPOINT_HIRES_UI_ICONS
++#if CROSSPOINT_UI_SCALE
++#define CROSSPOINT_HIRES_UI_ICONS 1
++#else
++#define CROSSPOINT_HIRES_UI_ICONS 0
++#endif
++#endif
++
+ class HalDisplay {
+ public:
+   using Controller = BoardConfig::DisplayController;
+@@ -56,6 +83,9 @@ public:
+   void begin();
+   void begin(bool seamless);
+ 
++  // Matches firmware lib/hal/HalDisplay.h: physical pixels without the scale.
++  static constexpr float UI_SCALE = CROSSPOINT_UI_SCALE ? BoardConfig::DEFAULT_DEVICE.uiScale : 1.0f;
++
+   // Display dimensions
+   static constexpr uint16_t DISPLAY_WIDTH = EInkDisplay::DISPLAY_WIDTH;
+   static constexpr uint16_t DISPLAY_HEIGHT = EInkDisplay::DISPLAY_HEIGHT;
+@@ -74,6 +104,8 @@ public:
+   void setInverted(bool inverted);
+   bool toggleInverted();
+   bool isInverted() const;
++  // Latest firmware HalDisplay API (glass retention hint); a no-op on SDL.
++  void setGlassFrame(const uint8_t*) {}
+ 
+   void displayBuffer(RefreshMode mode = RefreshMode::FAST_REFRESH,
+                      bool turnOffScreen = false);

@@ -566,34 +566,40 @@ index 4181605..608733a 100644
    rowValues_[ITEM_RTC] = halClock.isAvailable() ? "Yes" : "No";
    rowValues_[ITEM_IMU] = halTiltSensor.isAvailable() ? "Yes" : "No";
 diff --git a/src/activities/settings/OtaUpdateActivity.cpp b/src/activities/settings/OtaUpdateActivity.cpp
-index a348bef..4ef010b 100644
+index a348bef..6de9a30 100644
 --- a/src/activities/settings/OtaUpdateActivity.cpp
 +++ b/src/activities/settings/OtaUpdateActivity.cpp
-@@ -36,6 +36,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
+@@ -36,6 +36,9 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
        RenderLock lock(*this);
        state = NO_UPDATE;
      }
++#if CROSSPOINT_ANDROID
 +    requestUpdate();
++#endif
      return;
    }
    if (res != OtaUpdater::OK) {
-@@ -44,6 +45,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
+@@ -44,6 +47,9 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
        RenderLock lock(*this);
        state = FAILED;
      }
++#if CROSSPOINT_ANDROID
 +    requestUpdate();
++#endif
      return;
    }
  
-@@ -53,6 +55,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
+@@ -53,6 +59,9 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
        RenderLock lock(*this);
        state = NO_UPDATE;
      }
++#if CROSSPOINT_ANDROID
 +    requestUpdate();
++#endif
      return;
    }
  
-@@ -80,10 +83,17 @@ void OtaUpdateActivity::onEnter() {
+@@ -80,10 +89,17 @@ void OtaUpdateActivity::onEnter() {
    LOG_DBG("OTA", "Turning on WiFi...");
    WiFi.mode(WIFI_STA);
  
@@ -611,7 +617,7 @@ index a348bef..4ef010b 100644
  }
  
  void OtaUpdateActivity::onExit() {
-@@ -213,6 +223,15 @@ void OtaUpdateActivity::runUpdateInstall() {
+@@ -213,6 +229,15 @@ void OtaUpdateActivity::runUpdateInstall() {
      return;
    }
  
@@ -627,7 +633,7 @@ index a348bef..4ef010b 100644
    {
      RenderLock lock(*this);
      state = FINISHED;
-@@ -227,6 +246,12 @@ void OtaUpdateActivity::runUpdateInstall() {
+@@ -227,6 +252,12 @@ void OtaUpdateActivity::runUpdateInstall() {
  }
  
  void OtaUpdateActivity::loop() {
@@ -641,20 +647,21 @@ index a348bef..4ef010b 100644
      if (confirmPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
      // Popup dismissed without a selection (Back button or tap outside): cancel.
 diff --git a/src/activities/settings/SettingsActivity.cpp b/src/activities/settings/SettingsActivity.cpp
-index f624b30..97a2f8c 100644
+index f624b30..c73b8c7 100644
 --- a/src/activities/settings/SettingsActivity.cpp
 +++ b/src/activities/settings/SettingsActivity.cpp
-@@ -1,7 +1,9 @@
+@@ -1,6 +1,10 @@
  #include "SettingsActivity.h"
  
  #include <BlePageTurner.h>
++#if CROSSPOINT_ANDROID
 +#include <ApkInstall.h>
- #include <BoardConfig.h>
 +#include <StorageBridgeNative.h>
++#endif
+ #include <BoardConfig.h>
  #include <GfxRenderer.h>
  #include <HalClock.h>
- #include <HalDisplay.h>
-@@ -235,10 +237,20 @@ void SettingsActivity::rebuildSettings() {
+@@ -235,10 +239,20 @@ void SettingsActivity::rebuildSettings() {
    // asset isn't published yet just report no update available. The Picco's
    // stock layout has one app slot (partitions_picco.csv), so it cannot update
    // itself either way.
@@ -675,7 +682,7 @@ index f624b30..97a2f8c 100644
    addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
    rebuildRowItems();
  }
-@@ -509,6 +521,18 @@ void SettingsActivity::toggleSelectedSetting() {
+@@ -509,6 +523,18 @@ void SettingsActivity::toggleSelectedSetting() {
        case SettingAction::SdFirmwareUpdate:
          startActivityForResult(std::make_unique<SdFirmwareUpdateActivity>(renderer, mappedInput), resultHandler);
          break;
@@ -710,7 +717,7 @@ index 3fd2799..dc8a6ee 100644
    DownloadFonts,
    TextSettings,
 diff --git a/src/network/CrossPointWebServer.cpp b/src/network/CrossPointWebServer.cpp
-index 78be1e3..d852864 100644
+index 78be1e3..c509711 100644
 --- a/src/network/CrossPointWebServer.cpp
 +++ b/src/network/CrossPointWebServer.cpp
 @@ -7,6 +7,9 @@
@@ -723,44 +730,52 @@ index 78be1e3..d852864 100644
  #include <HalMemory.h>
  #include <HalStorage.h>
  #include <HiddenItems.h>
-@@ -49,6 +52,7 @@
+@@ -49,6 +52,9 @@
  #include "WebDAVHandler.h"
  #include "WifiCredentialStore.h"
  #include "WifiPowerSaveGuard.h"
++#if CROSSPOINT_ANDROID
 +#include "activities/ActivityManager.h"
++#endif
  #include "activities/RenderLock.h"
  #include "html/FilesPageHtml.generated.h"
  #include "html/FontsPageHtml.generated.h"
-@@ -394,6 +398,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
+@@ -394,6 +400,11 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
    LOG_DBG("WEB", "WebDAV handler initialized");
  
    server->begin();
-+  // Record the bound port: on hosts where port 80 is unavailable (Android apps
-+  // cannot bind privileged ports) the server falls back to another port.
++#if CROSSPOINT_ANDROID
++  // Record the bound port: Android apps cannot bind privileged ports, so the
++  // host server falls back to another port (not part of the Arduino WebServer API).
 +  if (server->port() != 0) port = server->port();
++#endif
  
    // Start WebSocket server for fast binary uploads
    LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-@@ -401,6 +408,10 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
+@@ -401,6 +412,12 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
    std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
    wsInstance = const_cast<CrossPointWebServer*>(this);
    wsServer->begin();
-+  // On hosts where the privileged port 81 is unavailable (Android apps cannot
-+  // bind ports < 1024) the WebSocket server falls back to 8081; the web UI
-+  // derives its WebSocket port as HTTP port + 1, so keep the two in step.
++#if CROSSPOINT_ANDROID
++  // Android apps cannot bind ports < 1024, so the host WebSocket server falls
++  // back to 8081; the web UI derives its WebSocket port as HTTP port + 1, so
++  // keep the two in step.
 +  if (wsServer->port() != 0) wsPort = wsServer->port();
++#endif
    wsServer->onEvent(wsEventCallback);
    LOG_DBG("WEB", "WebSocket server started");
  
-@@ -442,6 +453,7 @@ void CrossPointWebServer::resumeTransferServices() {
+@@ -442,6 +459,9 @@ void CrossPointWebServer::resumeTransferServices() {
        wsServer.reset(ws);
        std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
        wsServer->begin();
++#if CROSSPOINT_ANDROID
 +      if (wsServer->port() != 0) wsPort = wsServer->port();
++#endif
        wsServer->onEvent(wsEventCallback);
      } else {
        LOG_ERR("WEB", "OOM: WebSocket server restart");
-@@ -697,9 +709,16 @@ void CrossPointWebServer::handleStatus() const {
+@@ -697,9 +717,16 @@ void CrossPointWebServer::handleStatus() const {
    doc["device"] = BoardConfig::ACTIVE.name;
  #endif
    // Portrait short x long edge, so the EPUB optimizer can size images for
@@ -778,7 +793,7 @@ index 78be1e3..d852864 100644
  
    char snBuf[33] = {0};
    bool valid = false;
-@@ -1675,6 +1694,13 @@ void CrossPointWebServer::handlePostSettings() {
+@@ -1675,6 +1702,13 @@ void CrossPointWebServer::handlePostSettings() {
  
    SETTINGS.saveToFile();
  

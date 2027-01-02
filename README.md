@@ -93,17 +93,64 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
 ## Local changes to upstream
 
 `patches/upstream-android.patch` touches only the following upstream files (everything else is
-untouched `a61c79d`):
+untouched `a61c79d`). Every change except the CSS fallback is behind `#if CROSSPOINT_ANDROID`, so
+a non-Android build compiles the file exactly as upstream: this is checked by the simulator parity
+run below.
 
-* `lib/Epub/Epub/css/CssParser.cpp` — Android `std::from_chars` floating-point fallback.
-* `src/network/CrossPointWebServer.h/.cpp` — `getPort()`, recording the actually bound HTTP port, and
-  keeping `wsPort` in step with the WebSocket port actually bound (8081 fallback).
+* `lib/Epub/Epub/css/CssParser.cpp` — Android `std::from_chars` floating-point fallback
+  (`#if defined(__ANDROID__)`; upstream's own full `from_chars` is used on other hosts).
+* `lib/I18n/translations/english.yaml` — 4 Android-only strings (APK install row, storage folder
+  row, USB Drive MTP hint).
+* `src/activities/browser/OpdsBookBrowserActivity.cpp` — local LCP fulfillment (`<name>.lcpl` +
+  `<name>.epub` sibling) and on-device basic-profile passphrase unlock; the upstream LCP service
+  path is the `#else` branch.
 * `src/activities/network/CrossPointWebServerActivity.h/.cpp` — show the bound port in the File
-  Transfer URL/QR when it is not 80 (Android cannot bind port 80), and in AP mode show the SSID /
-  passphrase the host's hotspot actually created (`WiFi.softAPSSID()/softAPPassword()`, only
-  `#if CROSSPOINT_ANDROID`).
+  Transfer URL/QR when it is not 80, the hotspot SSID/passphrase the host actually created, and
+  clear the stale Wi-Fi mode before USB Drive.
+* `src/activities/network/UsbDriveActivity.h/.cpp` — Android MTP hint screen instead of the raw
+  USB-MSC handover (non-exclusive loop, no host timeout, no `beginUsbDrive()`).
+* `src/activities/network/WifiSelectionActivity.cpp` — the phone's current network is treated as
+  saved and connects without a password prompt (the host attaches to the existing connection).
+* `src/activities/reader/EpubReaderActivity.h/.cpp` — two-finger pinch font-size step enabled
+  (upstream's Metalio-only gate) via the SDK `classifyPinch`/`wasPinch` path.
+* `src/activities/settings/AboutActivity.cpp` — Android device rows (phone model, Android version,
+  `/data` and `/sdcard` sizes, `480x984` resolution, Multi-touch, Android View).
+* `src/activities/settings/OtaUpdateActivity.cpp` — APK update flow (skip Wi-Fi picker, return to
+  settings after the installer opens, repaint on NO_UPDATE/FAILED).
+* `src/activities/settings/SettingsActivity.h/.cpp` — Android rows (`Check for Updates` → APK,
+  `Install APK from Storage`, `Storage Folder (USB/MTP)`).
+* `src/network/CrossPointWebServer.h/.cpp` — `getPort()`, recording the bound HTTP/WS ports
+  (8080/8081 fallback), `screenWidth/Height` from `HalDisplay`, repaint after `POST /api/settings`.
+* `src/network/OtaUpdater.cpp` — GitHub release APK check/download for the launcher repo, exact
+  tag match = up to date.
 * Generated at build time, not committed: `lib/I18n/I18n*.h|cpp` (`scripts/gen_i18n.py`) and
   `src/network/html/**.generated.h` (`scripts/build_html.py`) — the same hooks PlatformIO runs.
+
+## UI parity with upstream (desktop simulator)
+
+`tools/simulator_parity.ps1` builds the firmware twice in the official
+[crosspoint-simulator](https://github.com/crosspoint-reader/crosspoint-simulator) (SDL, X4 Pro
+touch profile, `SIMULATOR_DEVICE_X4_PRO`):
+
+1. a clean copy of upstream `a61c79d` (reference), and
+2. this repo's `upstream/` with `patches/upstream-android.patch` applied.
+
+Both run the same scripted tap/swipe tour on the same SD fixture and settings, and every
+screenshot's pixel payload (BMP after the 54-byte header, SHA-256) and every
+`CROSSPOINT_SIM_SCREEN_TEXT` frame line must be identical. Result on 2.2.3: **identical** for
+Home, Library, Reader (page + toolbar + next page), File Browser, File Transfer, Settings and the
+System section, in both day and night polarity (pixel hashes e.g. Home `d5331db228`, Library
+`513df5de11`, Reader `513df5de11`, File Transfer `553e84e886`, Settings `0124598b68`, night Home
+`482d24ed9a`; 12 screen-text frames identical). The simulator's Android-compatible host changes
+(`patches/simulator-host.patch`, applied to the simulator checkout by the script) only add the
+newer `HalDisplay` flags/`setGlassFrame`/`UI_SCALE` and a MinGW `localtime_r` shim so the current
+upstream sources compile; they do not change rendering.
+
+Run: `.\tools\simulator_parity.ps1` (needs PlatformIO, MSYS2 UCRT64 gcc + SDL2 + OpenSSL on
+Windows; first run installs the simulator's PlatformIO libraries and builds ~8 minutes, later runs
+are incremental). Simulator output screenshots are in the script's temp work dir
+(`%TEMP%\crosspoint-sim-parity\artifacts`); copies of the key frames are in
+`docs/screenshots/simulator-parity/`.
 
 ## Layout
 
