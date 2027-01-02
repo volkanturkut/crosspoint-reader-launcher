@@ -328,10 +328,13 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   are tagged `2.2.0-android`, so the OTA check (`isUpdateNewer`) always offered the same release.
   Now the APK version (`versionName`/`versionCode`, native `CROSSPOINT_VERSION`) comes from
   `cpVersion` in `build.gradle.kts` and the release workflow passes the pushed tag; the Android
-  update check also treats the exact tag as up to date. Verified: old installed build
-  (`2.1.0-android`) → Check for Updates offers `2.2.1-android` → downloads the release APK over
-  TLS → Android installer updates in place → new build reports
-  `Checking for update (current: 2.2.1-android)` … `No new update available` (screenshot 72).
+  update check also treats the exact tag as up to date. Verified end to end on the phone: installed
+  the old `2.2.0-android` release APK (built-in version `2.1.0-android`, `versionCode 4`) → Check
+  for Updates offers `2.2.1-android` (screenshot 74) → downloads the release APK over TLS →
+  Android's "Do you want to update this app?" dialog (screenshot 76) → updated in place to
+  `versionCode 6`, `versionName 2.2.1-android` → re-check logs
+  `Checking for update (current: 2.2.1-android)` … `No new update available` (screenshot 75;
+  screenshot 72 on the debug build). A build already on 2.2.1 also reports no update.
   `OtaUpdateActivity` now requests a repaint in the NO_UPDATE / FAILED branches too (those
   branches returned without `requestUpdate()`, leaving the previous "checking…" frame).
 * Calibre Wireless: works end to end through the Calibre GUI (Calibre 9.20, CrossPoint Reader
