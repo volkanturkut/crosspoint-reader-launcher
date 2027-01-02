@@ -61,6 +61,12 @@ jobs:
           chmod +x gradlew
           EXTRA=""
           if [ -n "$CROSSPOINT_STORE_PASS" ]; then EXTRA="-PcrosspointStorePass=$CROSSPOINT_STORE_PASS -PcrosspointKeyPass=$CROSSPOINT_KEY_PASS"; fi
+          # The compiled CROSSPOINT_VERSION must equal the release tag, otherwise
+          # the app keeps offering the same release as an update after installing it.
+          VER=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VER="${GITHUB_REF_NAME}"; fi
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then VER="${{ inputs.version }}"; fi
+          if [ -n "$VER" ]; then EXTRA="$EXTRA -PcrosspointVersion=$VER"; fi
           ./gradlew :app:assembleRelease --no-daemon $EXTRA
 
       - name: Name the asset the updater looks for

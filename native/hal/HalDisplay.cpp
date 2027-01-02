@@ -158,7 +158,15 @@ void HalDisplay::displayGrayBuffer(bool) {
 
 bool HalDisplay::displayGray16Image(const uint8_t* levels, bool) {
   if (!levels || !gray16_) return false;
-  std::memcpy(gray16_, levels, static_cast<size_t>(panelW_) * panelH_ / 2);
+  const size_t bytes = static_cast<size_t>(panelW_) * panelH_ / 2;
+  // FreeInkDisplay: "Under setInverted(true) the panel shows the complement of
+  // each level" (FreeInkDisplay.h). The 16-level UI frames are therefore
+  // stored complemented for night mode; the host only maps level -> shade.
+  if (inverted_) {
+    for (size_t i = 0; i < bytes; i++) gray16_[i] = static_cast<uint8_t>(levels[i] ^ 0xFF);
+  } else {
+    std::memcpy(gray16_, levels, bytes);
+  }
   gray16Active_ = true;
   grayActive_ = false;
   present();

@@ -78,7 +78,10 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
   X25519) instead of wolfSSL. The web plugin crypto API was exercised against it on device
   (`sha256("abc")`, AES-CBC encrypt/decrypt round-trip). Device-key enrollment (`lcpdevice`) still
   needs upstream's CI-injected release key, so only passphrase/LCPL unlocks can work there.
-* Version string `2.1.0-android`.
+* Version string `2.2.1-android` (single source: `cpVersion` in `app/build.gradle.kts`,
+  overridable with `-PcrosspointVersion=<tag>`; the release workflow passes the tag so
+  `CROSSPOINT_VERSION` always equals the GitHub release tag and "Check for Updates" says the
+  installed build is current after updating).
 * SD fonts from `/fonts` (`.ttf`, `.otf`, `.cpfont`) are discovered by the firmware's font registry;
   `/fonts` and `/dictionaries` are created at boot so files can be pushed with `adb push`.
 * Input: volume keys = Up/Down (list navigation and previous/next page in the reader), Enter/DPAD
@@ -304,6 +307,33 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
     `BmpViewer` (`PNG 800x480 -> 480x288`, `Decoding PNG`, BMP 800x480 shown). Screenshots 63–68.
   * **In-app screenshot** (reader menu → Screenshot) saves a real 480x984 1-bpp BMP under
     `/screenshots/<title>/…_ch1_p1_0pct_<ms>.bmp` (59,102 bytes, header verified).
+* **Night mode is global again** (2.2.1): the 16-level gray UI bypassed `nativeCopyFrame`'s
+  polarity flip, so `screenInverted` only affected the reader. On a real panel the driver
+  complements every 16-level frame under `setInverted(true)` (`freeink-sdk` `FreeInkDisplay.h`,
+  `EpdiyDriver.cpp` `levels[i] ^ (inverted ? 0xFF : 0)`); `HalDisplay::displayGray16Image` now
+  applies the same complement, matching `GfxRenderer::composeGrayImageRows`'s own inverted edge
+  levels. Verified on the phone with `screenInverted=1` on Home, Settings, Library, File Transfer
+  and the reader (screenshots 69–71), toggled both on-device (Display → Night Mode flips the
+  screen immediately, persisted to `settings.json`) and through the web API.
+* **Web settings repaint at once**: `POST /api/settings` now calls
+  `activityManager.requestUpdate()` after applying settings, so night mode/theme changes from the
+  browser show on the phone without touching it (`Applied 1 setting(s)` → screen flips within
+  ~1 s).
+* **Clock follows the phone's timezone**: the firmware's timezone setting defaults to UTC (255);
+  on first Android start `NativeBridge` pushes the phone's standard UTC offset and `app.cpp`
+  picks the matching entry from the firmware's timezone table (`CLK/INF: Android timezone default
+  -> Moscow / Istanbul / Riyadh (180 min)`, `clockTimezone` persisted). The Clock screen then
+  shows local time (16:09) instead of 13:02 UTC (screenshot 73).
+* **Updates actually converge**: `CROSSPOINT_VERSION` was hard-coded `2.1.0-android` while releases
+  are tagged `2.2.0-android`, so the OTA check (`isUpdateNewer`) always offered the same release.
+  Now the APK version (`versionName`/`versionCode`, native `CROSSPOINT_VERSION`) comes from
+  `cpVersion` in `build.gradle.kts` and the release workflow passes the pushed tag; the Android
+  update check also treats the exact tag as up to date. Verified: old installed build
+  (`2.1.0-android`) → Check for Updates offers `2.2.1-android` → downloads the release APK over
+  TLS → Android installer updates in place → new build reports
+  `Checking for update (current: 2.2.1-android)` … `No new update available` (screenshot 72).
+  `OtaUpdateActivity` now requests a repaint in the NO_UPDATE / FAILED branches too (those
+  branches returned without `requestUpdate()`, leaving the previous "checking…" frame).
 * Calibre Wireless: works end to end through the Calibre GUI (Calibre 9.20, CrossPoint Reader
   plugin v0.2.10, "Send to device" verified; see "Using it with books"). The upstream plugin assumes
   HTTP port 80; `tools/patch_calibre_plugin.py` adapts it to the 8080/8081 Android ports (the

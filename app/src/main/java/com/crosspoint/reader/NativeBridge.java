@@ -74,6 +74,16 @@ final class NativeBridge {
             } catch (Throwable t) {
                 Log.w(TAG, "screen metrics failed", t);
             }
+            // The phone's standard UTC offset: the firmware's clock settings default
+            // to UTC; on first start the timezone table entry matching the phone is
+            // selected so the header clock shows local time.
+            try {
+                java.util.TimeZone tz = java.util.TimeZone.getDefault();
+                nativeSetTimezoneOffsetMinutes(tz.getRawOffset() / 60000);
+                Log.i(TAG, "phone timezone " + tz.getID() + " rawOffset=" + (tz.getRawOffset() / 60000) + " min");
+            } catch (Throwable t) {
+                Log.w(TAG, "timezone offset failed", t);
+            }
             // Storage root: the public /sdcard/CrossPoint folder when All-files access is
             // granted (visible over USB/MTP), else the app-specific external files dir.
             java.io.File base = StorageBridge.resolveRoot(activity);
@@ -185,6 +195,7 @@ final class NativeBridge {
 
     private static native void nativeSetScreenOn(boolean on);
     private static native void nativeSetScreenMetrics(int w, int h);
+    private static native void nativeSetTimezoneOffsetMinutes(int minutes);
     private static native int nativeFrameWidth();
     private static native int nativeFrameHeight();
     private static native int nativeFrameOrientation();

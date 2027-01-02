@@ -61,8 +61,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -201,6 +203,10 @@ namespace {
 
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_homeRequested{false};
+// The phone's standard UTC offset in minutes (TimeZone.getDefault().getRawOffset()),
+// pushed from NativeBridge.start(). Used once to pick the firmware's timezone
+// table entry when the user has never chosen one (clockTimezone == 255).
+std::atomic<int> g_androidUtcOffsetMinutes{INT32_MIN};
 std::thread appThread;
 std::string g_root;
 
@@ -305,6 +311,37 @@ void firmwareSetup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   SETTINGS.loadFromFile();
+#if CROSSPOINT_ANDROID
+  // First start on Android: the phone already knows its timezone (the firmware
+  // default is UTC). Map the phone's standard UTC offset to the closest named
+  // entry in the timezone table once, so the header clock shows local time.
+  {
+    const int offMin = g_androidUtcOffsetMinutes.load();
+    if (SETTINGS.clockTimezone == 255 && offMin != INT32_MIN) {
+      const int q = static_cast<int>((offMin >= 0 ? offMin + 7 : offMin - 7) / 15);
+      const TimezoneInfo* tbl = timezones::table();
+      bool found = false;
+      size_t pick = 0;
+      for (size_t i = 0; i < timezones::count(); i++) {
+        if (tbl[i].stdOffsetQ != q) continue;
+        if (strncmp(tbl[i].name, "UTC", 3) != 0) {
+          pick = i;
+          found = true;
+          break;
+        }
+        if (!found) {  // fixed-offset fallback
+          pick = i;
+          found = true;
+        }
+      }
+      if (found) {
+        SETTINGS.clockTimezone = static_cast<uint8_t>(pick);
+        SETTINGS.saveToFile();
+        LOG_INF("CLK", "Android timezone default -> %s (%d min)", tbl[pick].name, offMin);
+      }
+    }
+  }
+#endif
   timezones::applyToClock();
   RECENT_BOOKS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
@@ -536,6 +573,11 @@ JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetScreenOn
   } else {
     g_screenOn = false;
   }
+}
+
+JNIEXPORT void JNICALL Java_com_crosspoint_reader_NativeBridge_nativeSetTimezoneOffsetMinutes(JNIEnv*, jclass,
+                                                                                             jint minutes) {
+  g_androidUtcOffsetMinutes = static_cast<int>(minutes);
 }
 
 JNIEXPORT jboolean JNICALL Java_com_crosspoint_reader_NativeBridge_nativeStart(JNIEnv* env, jclass, jstring filesDir,

@@ -84,6 +84,11 @@ set(CP_INCLUDES
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/QRCode/src"
 )
 
+if(NOT DEFINED CROSSPOINT_VERSION)
+  set(CROSSPOINT_VERSION "2.2.1-android")
+endif()
+set(CROSSPOINT_VERSION_VALUE "${CROSSPOINT_VERSION}")
+
 set(CP_DEFINES
   # Device profile: the Xteink X4 Pro (the firmware's own upstream env:x4pro).
   # It is the 800x480 + touch + PSRAM profile: page prerendering, full-height
@@ -95,7 +100,11 @@ set(CP_DEFINES
   # the Android MTP instructions (public /sdcard/CrossPoint) instead of being
   # missing from the menu (see UsbDriveActivity CROSSPOINT_ANDROID branch).
   FREEINK_CAP_USB_MSC=1
-  CROSSPOINT_VERSION="2.1.0-android"
+  # Must match the GitHub release tag (and app versionName) so the OTA check
+  # (OtaUpdater::isUpdateNewer) sees the installed build as current. Gradle
+  # passes -DCROSSPOINT_VERSION=<versionName>; this default is for standalone
+  # CMake builds.
+  CROSSPOINT_VERSION="${CROSSPOINT_VERSION_VALUE}"
   ENABLE_SERIAL_LOG
   LOG_LEVEL=2
   XML_GE=0
