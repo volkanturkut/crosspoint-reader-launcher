@@ -90,6 +90,11 @@ set(CP_DEFINES
   # grayscale planes and vector (TTF/OTF) fonts are compiled for it.
   FREEINK_DEVICE_X4PRO=1
   BOARD_HAS_PSRAM=1
+  # Upstream's env:x4pro also enables USB Mass Storage; on Android raw USB-MSC
+  # is not available, so the firmware's File Transfer -> USB Drive entry shows
+  # the Android MTP instructions (public /sdcard/CrossPoint) instead of being
+  # missing from the menu (see UsbDriveActivity CROSSPOINT_ANDROID branch).
+  FREEINK_CAP_USB_MSC=1
   CROSSPOINT_VERSION="2.1.0-android"
   ENABLE_SERIAL_LOG
   LOG_LEVEL=2

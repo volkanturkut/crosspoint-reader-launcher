@@ -214,8 +214,11 @@ bool removeTree(const std::string& path) {
 
 bool HalStorage::removeDir(const char* path) {
   std::lock_guard<std::mutex> lock(g_storageMutex);
-  const std::string hp = hostPath(path ? path : "");
-  if (hp.empty() || hp == "/") return false;
+  // Never let a firmware "/" or "." path map onto the storage root itself.
+  const std::string fw = path ? path : "";
+  if (fw.empty() || fw == "/" || fw == "." || fw == "..") return false;
+  const std::string hp = hostPath(fw);
+  if (hp.empty() || hp == "/" || hp == root_ || hp == root_ + "/") return false;
   return removeTree(hp);
 }
 
@@ -227,6 +230,7 @@ struct FileImpl {
   std::string name;  // firmware path the file was opened with
   bool isDir = false;
   size_t dirIndex = 0;
+  uint32_t mtime = 0;  // FAT-style last write time in Unix seconds
 };
 }  // namespace
 
@@ -251,6 +255,7 @@ HalFile HalStorage::open(const char* path, const oflag_t oflag) {
     impl->name = fwName;
     impl->isDir = true;
     impl->dirIndex = 0;
+    impl->mtime = st.st_mtime > 0 ? static_cast<uint32_t>(st.st_mtime) : 0;
     return HalFile(std::move(impl));
   }
   // SdFat semantics, as used by the firmware: openFileForWrite() is
@@ -282,6 +287,7 @@ HalFile HalStorage::open(const char* path, const oflag_t oflag) {
   }
   if (!impl->f) return HalFile();
   impl->name = fwName;
+  if (::stat(hp.c_str(), &st) == 0 && st.st_mtime > 0) impl->mtime = static_cast<uint32_t>(st.st_mtime);
   return HalFile(std::move(impl));
 }
 
@@ -333,7 +339,13 @@ size_t HalFile::fileSize() {
   return end > 0 ? static_cast<size_t>(end) : 0;
 }
 uint64_t HalFile::fileSize64() { return fileSize(); }
-uint32_t HalFile::modificationTime() { return 0; }
+uint32_t HalFile::modificationTime() {
+  if (!impl) return 0;
+  // Live mtime when the file is still open/written; cached value for dirs and
+  // after close (callers query modificationTime() on open handles).
+  if (impl->mtime != 0) return impl->mtime;
+  return 0;
+}
 bool HalFile::seek(size_t pos) { return impl && impl->f && std::fseek(impl->f, static_cast<long>(pos), SEEK_SET) == 0; }
 bool HalFile::seek64(uint64_t pos) { return seek(static_cast<size_t>(pos)); }
 bool HalFile::seekCur(int64_t offset) { return impl && impl->f && std::fseek(impl->f, static_cast<long>(offset), SEEK_CUR) == 0; }

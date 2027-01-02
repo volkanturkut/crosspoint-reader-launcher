@@ -18,9 +18,9 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
 | `src/activities/**`, `src/components/**`, `src/*.cpp` (except `main.cpp` and ESP-only `platform/`) | Compiled unchanged. `native/src/app.cpp` replaces `main.cpp`: defines the firmware globals, runs setup/loop on a thread, bridges JNI. |
 | `lib/GfxRenderer`, `lib/EpdFont`, `lib/Epub` (+ PNGdec, JPEGDEC, AnimatedGIF, CoverToBmpConverter, miniz, expat, ArduinoJson, QRCode) | Compiled unchanged; see "Local changes to upstream" for the few portability edits. |
 | `lib/hal/HalDisplay` | `native/hal/HalDisplay.*`: 800x480 1-bit framebuffer + overlay grayscale planes (LSB/MSB masks as written by `GfxRenderer::grayPlanePixel`). The host composites 4-level gray and rotates to 480x800 for the phone screen. |
-| `lib/hal/HalStorage` | `native/hal/HalStorage.*`: POSIX files; firmware paths (`/books`, `/.crosspoint`, `/fonts`) map onto the app's external files dir. SdFat open-flag semantics preserved (update streams readable while written). |
-| `lib/hal/HalGPIO` | `native/hal/HalGPIO.*`: firmware built with `FREEINK_CAP_TOUCH=1`; Android MotionEvents become the firmware's touch events (tap / swipe / long press, 800x480 native frame) and keys become the X4's physical buttons. |
-| `HalClock`, `HalPowerManager`, `HalSystem`, `HalFrontlight`, `HalMemory` | `native/hal/*`: phone clock, real battery percentage (Java `BatteryManager` → JNI), no front light / deep sleep. |
+| `lib/hal/HalStorage` | `native/hal/HalStorage.*`: POSIX files; firmware paths (`/books`, `/.crosspoint`, `/fonts`, `/plugins`, `/dictionaries`, `/screenshots`) map onto the storage root (`/sdcard/CrossPoint` with All-files access, else the app's external files dir). SdFat open-flag semantics preserved (update streams readable while written), `rmdir` is empty-dir only while `removeDir` is recursive (as `SDCardManager::removeDir`), and `HalFile::modificationTime()` returns the real mtime. |
+| `lib/hal/HalGPIO` | `native/hal/HalGPIO.*`: firmware built with `FREEINK_CAP_TOUCH=1`; Android MotionEvents become the firmware's touch events (tap / swipe / long press / two-finger pinch, native frame) and keys become the X4's physical buttons. |
+| `HalClock`, `HalPowerManager`, `HalSystem`, `HalFrontlight`, `HalMemory` | `native/hal/*`: phone clock, real battery percentage (Java `BatteryManager` → JNI), real frontlight = window brightness + amber warmth (`BrightnessBridge`), real memory from `/proc/meminfo`; deep sleep is a no-op (the host owns the screen and suspends the loop). |
 | `HalTiltSensor` (tilt page turn) | `native/hal/HalTiltSensor.cpp` is the upstream tilt state machine, fed by the phone gyroscope: `app/.../ImuBridge.java` registers `SensorManager` `TYPE_GYROSCOPE` while a reader is open with tilt enabled (and unregisters on leaving the reader, so the launcher idles without the gyro), converts rad/s to deg/s, and the firmware polls it at 20 Hz. Same 270°/s flick threshold, cooldown and orientation mapping as upstream. |
 | Arduino `WiFi` / `Network` | `native/shim/WiFi.h` + `native/src/wifi_bridge.cpp` → `app/.../WifiBridge.java`: real phone Wi-Fi state (system default network callback), network scan, join via the system `WifiNetworkSpecifier` prompt, DNS via `getaddrinfo`. `softAP()` starts Android's **local-only hotspot** (`WifiManager.startLocalOnlyHotspot`); the system picks the SSID/passphrase, which `softAPSSID()/softAPPassword()` report back to the firmware UI. |
 | `ESPmDNS.h` (Arduino mDNS responder) | `native/src/mdns_responder.cpp`: a small RFC 6762 responder on 224.0.0.251:5353 (with `WifiManager.MulticastLock`) answering A / PTR / SRV / TXT for `<host>.local`, `_http._tcp` (port = the bound HTTP port) and `_services._dns-sd`. |
@@ -30,7 +30,7 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
 | `freeink::SecureClient` (SecureNet, upstream) | `native/src/secure_client_android.cpp` + `app/.../TlsBridge.java`: TLS via Android's `javax.net.ssl` `SSLSocket` (TLS 1.3/1.2, `setInsecure()` or a PEM root via `setCACert()`, short poll reads for the firmware's non-blocking loops). `SecureHttpClient`, `HttpDownloader`, `OtaUpdater`, the OPDS browser and KOReader sync run unchanged on top of it. |
 | Upstream `OtaUpdater.cpp` | Compiled as-is: the GitHub release check works over TLS; `installUpdate()` finds no ESP OTA partition and reports the firmware's normal error. |
 | `Print`/`Stream`/`String`/`Preferences`, `MDNS`, `DNSServer`, `Client`, `esp_*` headers, FreeRTOS tasks/queues/semaphores/notifications | `native/shim/`, `native/src/freertos_shim.cpp`, `android_runtime.cpp`, `serial_shim.cpp` |
-| ESP OTA partition flashing, LCP device crypto | `native/src/ota_stub.cpp`, `crypto_stub.cpp`: compile and report unsupported (no ESP partitions / wolfSSL). |
+| ESP OTA partition flashing, LCP device crypto | `native/src/ota_stub.cpp`: compile and report unsupported (no ESP partitions; LCP device enrollment needs upstream's CI release key). Book keys, content protection and crypto are the real implementations (`content_crypto_android.cpp` + `CryptoBridge.java`). |
 
 ### Firmware defaults on this build
 
@@ -85,7 +85,7 @@ with the NDK and supplies Android implementations of the hardware layer plus Ard
   centre = Confirm, Back = Back, touch = tap/swipe/long-press. HOME always returns to Home.
 * Reader tap zones default to the firmware default (centre = reader menu; pages turn by swipe);
   the grid is configurable in Settings → Controls.
-* Bluetooth page turner uses the upstream no-radio backend.
+* Bluetooth page turner: BLE HID-over-GATT central on Android (`BleBridge.java`) — see "Known gaps".
 
 ## Local changes to upstream
 
@@ -246,9 +246,64 @@ Creating `/.crosspoint/trace_locks` (in the files dir) enables FreeRTOS lock tra
   (`CrossPointStorage: migration done: 46 files, 3301497 bytes`) and the root becomes
   `/storage/emulated/0/CrossPoint`; while the grant is missing the firmware keeps using the
   app-private dir as before. File Transfer (web UI/WebDAV), Calibre and adb keep working on the
-  new path.
+  new path. File Transfer → **USB Drive** is kept in the menu (same `env:x4pro` capability as
+  upstream) and opens a screen explaining that storage is already shared over MTP at
+  `/sdcard/CrossPoint` (`USB/INF: Android: storage is shared via MTP...`) instead of failing with
+  "Unable to start USB Drive"; Back returns to Home.
 * Web font upload/delete (`/api/fonts/upload`, `/api/fonts/delete`) works on the phone via the File
   Transfer web UI/API, including the multipart lookahead and recursive-`removeDir` host fixes.
+* **Structure audit (2.1.0-android, this build)** — issues found by exercising every File Transfer
+  API route, the file types and the info screens on the phone, and fixed:
+  * `HalStorage::removeDir` is recursive and refuses `/`, `.`, `..` and the storage root itself
+    (the earlier alias to POSIX `rmdir` broke `FontInstaller::deleteFamily`, plugin uninstall and
+    cache clearing; a stray `removeDir("/")` could have erased the whole card).
+  * Boot creates every root the firmware scans as directories: `/plugins`, `/.plugins`,
+    `/.crosspoint/plugins`, `/.dictionaries`. Older builds left zero-byte **files** named
+    `plugins`, `.plugins`, `.dictionaries` (from `ensureDirectoryExists` on a file name) which the
+    web UI listed as 0-byte files and which broke plugin/dictionary discovery; `mkdirs()` now heals
+    them into directories (`ls /sdcard/CrossPoint` shows `drwxrwx---` for all of them).
+  * HTTP `Expect: 100-continue` is answered immediately (`HTTP/1.1 100 Continue`): curl on uploads
+    >1 KB stalled for a second per request before; an `Expect: 100-continue` 200 KB upload now
+    completes in 0.26 s.
+  * File API regression pass on the phone: `/mkdir`, `/rename`, `/move`, `/delete` (JSON/query/form),
+    `/upload` (multipart), `/download` (200 KB SHA-256 match), `/api/fonts` upload/delete,
+    `/api/settings`, `/api/opds` add/delete, `/api/wifi` add/delete, WebDAV `PROPFIND`/`MKCOL`/
+    `PUT`/`GET`/`COPY`/`MOVE`/`DELETE` (file + collection), `GET /api/status` — all 2xx.
+  * **About** showed placeholder data on Android (fake chip `Android rev 1`, `0 MB` flash, profile
+    `800x480` resolution, fake MAC and no device identity). It now reads the phone: Device
+    `SM-A750FN / Xteink X4 Pro`, Chip `Android 13`, Flash = real `/data` size from `statvfs`,
+    SD Size/Used/Free = `/sdcard` `statvfs`, Display `Android View`, Resolution `480x984` (the
+    configured panel, not UI-scaled `400x820`), Touch `Multi-touch`, and the real derived MAC.
+  * **Wi-Fi MAC** was `02:00:00:00:00:00` everywhere (Android 10+ blocks `wlan0`'s hardware address
+    and `WifiInfo.getMacAddress()` is a placeholder). `WifiBridge.getMac()` now derives a stable,
+    unique, locally-administered MAC from `ANDROID_ID` (`02-38-a0-5e-cd-38`, shown on the Wi-Fi
+    screen; `esp_read_mac()`/`WiFi.macAddress()` return it, so the DHCP hostname
+    `CrossPoint-Reader-0238A05ECD38` and credential obfuscation are stable). Note: credentials saved
+    by builds that used the old constant seed are rejected by the CRC check and dropped (the
+    phone's own Wi-Fi connection never needs them).
+  * `WifiSelectionActivity`: the network the phone is already connected to is marked `+` (saved) and
+    connects without asking for a password (the phone already holds it; a specifier join would
+    otherwise prompt). The network list now shows 7 real networks with `+` on the connected one.
+  * `WifiSelectionActivity` connects to the phone's current network through the saved-credential
+    path (`WIFI/DBG: Connected with saved/open credentials, completing immediately`) and does not
+    try to auto-pick a different row at entry: the row the user taps is always the one that
+    connects (`WiFi/DBG: Android: phone is connected to AtlantisNet_5G 117970`).
+  * **`GET /api/status`** reported the profile's `800x480` instead of the phone panel; it now reports
+    `screenWidth:480, screenHeight:984` from `HalDisplay`.
+  * `UsbDriveActivity` is no longer an exclusive-storage loop on Android, so Back is processed (the
+    previous build could only leave that screen via HOME) and the stale Wi-Fi mode from the File
+    Transfer screen is cleared before it opens (otherwise `onExit`'s `silentRestart()` overrode the
+    screen with Home).
+  * `MainActivity` unregisters the debug pinch receiver on destroy (no more
+    `IntentReceiverLeaked` warnings when the activity is recreated).
+  * Removed three uncompiled dead stub files (`book_key_stub.cpp`, `content_protection_stub.cpp`,
+    `crypto_stub.cpp`) whose comments claimed DRM was unsupported; LCP/book keys are real.
+  * **Book formats verified on the phone**: EPUB (incl. LCP-protected, images, tables), TXT
+    (`TXT/DBG: Converting TXT/MD to HTML`, rendered), XTC (`tools/make_xtc.py` → 3 pages, 480x800
+    XTG, `XTC/DBG: Loaded XTC ... (3 pages)`, page rendered — screenshots 67), PNG and BMP through
+    `BmpViewer` (`PNG 800x480 -> 480x288`, `Decoding PNG`, BMP 800x480 shown). Screenshots 63–68.
+  * **In-app screenshot** (reader menu → Screenshot) saves a real 480x984 1-bpp BMP under
+    `/screenshots/<title>/…_ch1_p1_0pct_<ms>.bmp` (59,102 bytes, header verified).
 * Calibre Wireless: works end to end through the Calibre GUI (Calibre 9.20, CrossPoint Reader
   plugin v0.2.10, "Send to device" verified; see "Using it with books"). The upstream plugin assumes
   HTTP port 80; `tools/patch_calibre_plugin.py` adapts it to the 8080/8081 Android ports (the

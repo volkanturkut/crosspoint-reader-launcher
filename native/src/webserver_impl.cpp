@@ -646,6 +646,18 @@ bool WebServer::_parseRequestHeader() {
   }
   _impl->contentRemaining = _clientContentLength > 0 ? static_cast<size_t>(_clientContentLength) : 0;
   _impl->haveBody = _impl->reqChunked || _impl->contentRemaining > 0;
+  if (_impl->haveBody) {
+    // RFC 9110: clients that send "Expect: 100-continue" wait up to a second
+    // for the interim response before transmitting the body (curl, some WebDAV
+    // clients do this on larger uploads). Answer immediately.
+    for (const auto& h : _requestHeaders) {
+      if (iequals(h.first.str(), "Expect") && lowerCopy(h.second.str()).find("100-continue") != std::string::npos) {
+        static const char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        _currentClient.write(reinterpret_cast<const uint8_t*>(kContinue), sizeof(kContinue) - 1);
+        break;
+      }
+    }
+  }
   return true;
 }
 

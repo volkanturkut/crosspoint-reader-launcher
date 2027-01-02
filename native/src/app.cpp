@@ -469,6 +469,13 @@ void appMain() {
   // dictionaries = .dic). Creating them at boot lets files be pushed with adb.
   Storage.ensureDirectoryExists("/fonts");
   Storage.ensureDirectoryExists("/dictionaries");
+  // Every root the firmware scans: plugins (PluginLocations::ROOTS) and the
+  // hidden dictionary store. Older builds left zero-byte files here; mkdirs()
+  // heals those into directories.
+  Storage.ensureDirectoryExists("/plugins");
+  Storage.ensureDirectoryExists("/.plugins");
+  Storage.ensureDirectoryExists("/.crosspoint/plugins");
+  Storage.ensureDirectoryExists("/.dictionaries");
   LOG_INF("APP", "CrossPoint firmware on Android, storage root=%s", Storage.root().c_str());
   // Diagnostics: creating /.crosspoint/trace_locks turns on FreeRTOS blocking
   // primitive tracing (see freertos_shim.cpp).

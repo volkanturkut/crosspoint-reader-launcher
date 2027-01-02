@@ -3,6 +3,9 @@
 #include <Arduino.h>
 
 #include <android/log.h>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 #include <atomic>
 #include <cstdarg>
@@ -80,7 +83,23 @@ uint32_t EspClass::getMaxAllocHeap() const { return clamp32(procMem().available 
 uint32_t EspClass::getMinFreeHeap() const { return clamp32(procMem().available); }
 uint32_t EspClass::getHeapSize() const { return clamp32(procMem().total); }
 uint32_t EspClass::getCpuFreqMHz() const { return 180; }
-const char* EspClass::getChipModel() const { return "Android"; }
+const char* EspClass::getChipModel() const {
+#if defined(__ANDROID__)
+  // Real phone model (e.g. "SM-A750FN"); cached, system properties are static.
+  static char model[64] = {0};
+  if (model[0] == '\0') {
+    char prop[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("ro.product.model", prop) > 0) {
+      std::snprintf(model, sizeof(model), "%s", prop);
+    } else {
+      std::snprintf(model, sizeof(model), "%s", "Android");
+    }
+  }
+  return model;
+#else
+  return "Android";
+#endif
+}
 uint32_t EspClass::getChipRevision() const { return 1; }
 uint32_t EspClass::getFlashChipSize() const { return 0; }
 uint32_t EspClass::getFlashChipRealSize() const { return 0; }

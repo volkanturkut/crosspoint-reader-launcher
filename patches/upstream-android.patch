@@ -46,15 +46,17 @@ index 3b283f0..c6625b1 100644
  
  // Collect up to 4 whitespace-separated tokens for a CSS edge-value shorthand
 diff --git a/lib/I18n/translations/english.yaml b/lib/I18n/translations/english.yaml
-index df2a098..2aa804c 100644
+index df2a098..2f5732b 100644
 --- a/lib/I18n/translations/english.yaml
 +++ b/lib/I18n/translations/english.yaml
-@@ -593,6 +593,8 @@ STR_KB_HINT_UPPER_SECONDARY: "Hold SELECT for UPPERCASE or secondary char"
+@@ -593,6 +593,10 @@ STR_KB_HINT_UPPER_SECONDARY: "Hold SELECT for UPPERCASE or secondary char"
  STR_KB_HINT_LOWER_SECONDARY: "Hold SELECT for lowercase or secondary char"
  STR_KB_HINT_URL_SNIPPETS: "Press URL for snippets"
  STR_SD_FIRMWARE_UPDATE: "SD Card Firmware Update"
 +STR_INSTALL_APK_FROM_STORAGE: "Install APK from Storage"
 +STR_STORAGE_FOLDER: "Storage Folder (USB/MTP)"
++STR_USB_DRIVE_ANDROID_MESSAGE: "Storage is shared over USB (MTP)"
++STR_USB_DRIVE_ANDROID_DETAIL: "Books are in /sdcard/CrossPoint; connect a PC and pick File transfer"
  STR_SELECT_FIRMWARE_FILE: "Select firmware file (.bin)"
  STR_NO_BIN_FILES: "No .bin files found"
  STR_VALIDATING_FIRMWARE: "Validating firmware..."
@@ -161,10 +163,26 @@ index 9b64bf9..a22044b 100644
  
  // Entry point after fulfillment: a hash saved for this provider skips the
 diff --git a/src/activities/network/CrossPointWebServerActivity.cpp b/src/activities/network/CrossPointWebServerActivity.cpp
-index 2478767..673f68a 100644
+index 2478767..5715777 100644
 --- a/src/activities/network/CrossPointWebServerActivity.cpp
 +++ b/src/activities/network/CrossPointWebServerActivity.cpp
-@@ -281,9 +281,17 @@ void CrossPointWebServerActivity::startAccessPoint() {
+@@ -174,6 +174,15 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode)
+ 
+ #if FREEINK_CAP_USB_MSC
+   if (mode == NetworkMode::USB_DRIVE) {
++#if CROSSPOINT_ANDROID
++    // Android shares storage over MTP; no Wi-Fi session is needed here. Clear a
++    // stale Wi-Fi mode left by an earlier File Transfer so onExit() does not
++    // run its "restart to Home" branch and override the USB Drive screen.
++    if (WiFi.getMode() != WIFI_MODE_NULL) {
++      WiFi.disconnect(false);
++      WiFi.mode(WIFI_OFF);
++    }
++#endif
+     activityManager.goToUsbDrive();
+     return;
+   }
+@@ -281,9 +290,17 @@ void CrossPointWebServerActivity::startAccessPoint() {
    snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", apIP[0], apIP[1], apIP[2], apIP[3]);
    connectedIP = ipStr;
    connectedSSID = AP_SSID;
@@ -183,7 +201,7 @@ index 2478767..673f68a 100644
    LOG_DBG("WEBACT", "IP: %s", connectedIP.c_str());
  
    // Start mDNS for hostname resolution
-@@ -490,7 +498,9 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+@@ -490,7 +507,9 @@ void CrossPointWebServerActivity::renderServerRunning() const {
  
      // Show QR code for Wifi
      // follows spec at https://github.com/zxing/zxing/wiki/Barcode-Contents#wi-fi-network-config-android-ios-11
@@ -194,7 +212,7 @@ index 2478767..673f68a 100644
      const Rect qrBoundsWifi(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
      QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
  
-@@ -505,8 +515,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+@@ -505,8 +524,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
                        EpdFontFamily::BOLD);
      startY += height10 + metrics.verticalSpacing * 2;
  
@@ -209,7 +227,7 @@ index 2478767..673f68a 100644
  
      // Show QR code for URL
      const Rect qrBoundsUrl(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
-@@ -527,8 +541,10 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+@@ -527,8 +550,10 @@ void CrossPointWebServerActivity::renderServerRunning() const {
      renderer.drawCenteredText(UI_10_FONT_ID, startY, tr(STR_SCAN_QR_HINT), true, EpdFontFamily::BOLD);
      startY += height10 + metrics.verticalSpacing * 2;
  
@@ -222,7 +240,7 @@ index 2478767..673f68a 100644
      const Rect qrBounds((pageWidth - QR_CODE_WIDTH) / 2, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
      QrUtils::drawQrCode(renderer, qrBounds, webInfo);
      startY += QR_CODE_HEIGHT + metrics.verticalSpacing * 2;
-@@ -537,9 +553,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
+@@ -537,9 +562,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
      renderer.drawCenteredText(UI_10_FONT_ID, startY, webInfo.c_str(), true);
      startY += height10 + 5;
  
@@ -251,6 +269,174 @@ index 7e644cf..410f63c 100644
  
    // Performance monitoring
    unsigned long lastHandleClientTime = 0;
+diff --git a/src/activities/network/UsbDriveActivity.cpp b/src/activities/network/UsbDriveActivity.cpp
+index 0a4e121..cc99f63 100644
+--- a/src/activities/network/UsbDriveActivity.cpp
++++ b/src/activities/network/UsbDriveActivity.cpp
+@@ -20,6 +20,18 @@ void UsbDriveActivity::onEnter() {
+     app.setScreen(&UsbDriveActivity::driveScreen, this);
+   }
+ 
++#if CROSSPOINT_ANDROID
++  // There is no USB mass-storage gadget for third-party apps on Android; the
++  // public root /sdcard/CrossPoint is already exposed through MTP. Show that
++  // instead of a startup error, and wait for Back (no forced timeout).
++  androidMtpHint = true;
++  preparing = false;
++  state = State::WaitingForHost;
++  hostWaitStartedAt = millis();
++  LOG_INF("USB", "Android: storage is shared via MTP at the public CrossPoint folder");
++  requestUpdateAndWait();
++  return;
++#else
+   // Show the safety instructions before giving the raw SD card to the USB host.
+   requestUpdateAndWait();
+   if (!Storage.beginUsbDrive()) {
+@@ -36,6 +48,7 @@ void UsbDriveActivity::onEnter() {
+   state = State::WaitingForHost;
+   hostWaitStartedAt = millis();
+   requestUpdate();
++#endif
+ }
+ 
+ void UsbDriveActivity::onExit() {
+@@ -44,6 +57,16 @@ void UsbDriveActivity::onExit() {
+ }
+ 
+ void UsbDriveActivity::loop() {
++#if CROSSPOINT_ANDROID
++  if (androidMtpHint) {
++    // No USB state machine here: just wait for Back (or HOME).
++    if (mappedInput.wasPressed(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
++      LOG_INF("USB", "Leaving Android MTP hint");
++      restartToHome();
++    }
++    return;
++  }
++#endif
+   if (!startFailed) {
+     const State nextState = Storage.usbDriveState();
+     if (nextState != state) {
+@@ -68,11 +91,13 @@ void UsbDriveActivity::loop() {
+     hostSuspendPending = false;
+   }
+ 
++#if !CROSSPOINT_ANDROID
+   if (state == State::WaitingForHost && millis() - hostWaitStartedAt >= HOST_WAIT_TIMEOUT_MS) {
+     LOG_INF("USB", "USB Drive host wait timed out");
+     restartToHome();
+     return;
+   }
++#endif
+ 
+   if (startFailed && millis() - startFailureStartedAt >= START_FAILURE_TIMEOUT_MS) {
+     LOG_INF("USB", "USB Drive startup failure timed out");
+@@ -140,6 +165,12 @@ void UsbDriveActivity::buildDriveScreen(UiScreen& screen) const {
+   const char* message = nullptr;
+   const char* detail = nullptr;
+   const char* secondaryDetail = nullptr;
++#if CROSSPOINT_ANDROID
++  if (androidMtpHint) {
++    message = tr(STR_USB_DRIVE_ANDROID_MESSAGE);
++    detail = tr(STR_USB_DRIVE_ANDROID_DETAIL);
++  } else
++#endif
+   if (preparing) {
+     message = tr(STR_USB_DRIVE_PREPARING);
+     detail = tr(STR_USB_DRIVE_EJECT_HINT);
+@@ -200,6 +231,12 @@ void UsbDriveActivity::buildDriveScreen(UiScreen& screen) const {
+ void UsbDriveActivity::restartToHome() {
+   if (restartRequested) return;
+   restartRequested = true;
++#if CROSSPOINT_ANDROID
++  if (androidMtpHint) {
++    restartToHomeAfterStorageHandoff();
++    return;
++  }
++#endif
+   Storage.endUsbDrive();
+   delay(20);
+   restartToHomeAfterStorageHandoff();
+diff --git a/src/activities/network/UsbDriveActivity.h b/src/activities/network/UsbDriveActivity.h
+index 1d7b77a..7628d8a 100644
+--- a/src/activities/network/UsbDriveActivity.h
++++ b/src/activities/network/UsbDriveActivity.h
+@@ -15,7 +15,14 @@ class UsbDriveActivity final : public Activity, private UiAppHost {
+   void loop() override;
+   void render(RenderLock&&) override;
+   bool preventAutoSleep() override { return state == State::Connected || (!startFailed && state == State::IoError); }
++#if CROSSPOINT_ANDROID
++  // No raw storage handover on Android: the loop must stay navigable so the
++  // pending "go home" action from Back is processed (an exclusive loop returns
++  // before ActivityManager applies pending screen changes).
++  bool requiresExclusiveStorageLoop() const override { return false; }
++#else
+   bool requiresExclusiveStorageLoop() const override { return true; }
++#endif
+ 
+  private:
+   using State = UsbDriveState;
+@@ -31,6 +38,11 @@ class UsbDriveActivity final : public Activity, private UiAppHost {
+ 
+   State state = State::Unsupported;
+   bool preparing = true;
++#if CROSSPOINT_ANDROID
++  // Android cannot hand the raw card to a USB host as a block device; the
++  // public storage root is already visible over MTP. Explain that here.
++  bool androidMtpHint = false;
++#endif
+   bool startFailed = false;
+   bool restartRequested = false;
+   bool forcedDisconnectRequested = false;
+diff --git a/src/activities/network/WifiSelectionActivity.cpp b/src/activities/network/WifiSelectionActivity.cpp
+index 9255750..5c879b6 100644
+--- a/src/activities/network/WifiSelectionActivity.cpp
++++ b/src/activities/network/WifiSelectionActivity.cpp
+@@ -23,6 +23,17 @@ namespace fui = freeink::ui;
+ namespace {
+ constexpr fui::ActionId ACTION_ROW = 1;
+ constexpr fui::ActionId ACTION_SCAN = 2;
++
++#if CROSSPOINT_ANDROID
++// On Android the phone already holds the Wi-Fi password and is connected to
++// the current network; WifiBridge.begin() attaches to that existing connection
++// without using the password (the firmware can never read Android's saved
++// password). Treat that network as a saved credential so the firmware does
++// not ask for a password Android already knows.
++bool androidPhoneConnectedTo(const std::string& ssid) {
++  return !ssid.empty() && WiFi.status() == WL_CONNECTED && std::string(WiFi.SSID().c_str()) == ssid;
++}
++#endif
+ }  // namespace
+ 
+ WifiSelectionActivity::WifiSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+@@ -222,6 +233,9 @@ void WifiSelectionActivity::processWifiScanResults() {
+       network.rssi = rssi;
+       network.isEncrypted = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+       network.hasSavedPassword = WIFI_STORE.hasSavedCredential(network.ssid);
++#if CROSSPOINT_ANDROID
++      if (androidPhoneConnectedTo(network.ssid)) network.hasSavedPassword = true;
++#endif
+       networks.push_back(std::move(network));
+     } else if (rssi > it->rssi) {
+       it->rssi = rssi;
+@@ -316,6 +330,16 @@ void WifiSelectionActivity::selectNetwork(const int index) {
+     return;
+   }
+ 
++#if CROSSPOINT_ANDROID
++  if (androidPhoneConnectedTo(selectedSSID)) {
++    // Already connected through the phone: WifiBridge attaches without a password.
++    LOG_DBG("WiFi", "Android: phone is connected to %s", selectedSSID.c_str());
++    usedSavedPassword = true;
++    attemptConnection();
++    return;
++  }
++#endif
++
+   if (selectedRequiresPassword) {
+     promptPasswordEntry();
+   } else {
 diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reader/EpubReaderActivity.cpp
 index 961298d..cc087e7 100644
 --- a/src/activities/reader/EpubReaderActivity.cpp
@@ -296,6 +482,89 @@ index 49f0239..6e884a0 100644
    void stepFontSize(int direction);
  #endif
    void paintOverlayPopup();
+diff --git a/src/activities/settings/AboutActivity.cpp b/src/activities/settings/AboutActivity.cpp
+index 4181605..608733a 100644
+--- a/src/activities/settings/AboutActivity.cpp
++++ b/src/activities/settings/AboutActivity.cpp
+@@ -12,6 +12,11 @@
+ 
+ #include <cstdio>
+ 
++#if CROSSPOINT_ANDROID
++#include <sys/statvfs.h>
++#include <sys/system_properties.h>
++#endif
++
+ #include "MappedInputManager.h"
+ #include "activities/RenderLock.h"
+ #include "components/UITheme.h"
+@@ -150,6 +155,9 @@ void AboutActivity::onEnter() {
+   // profile and applyXteinkDisplayController() may have promoted the display
+   // controller to the panel actually found on the bus.
+   rowValues_[ITEM_DEVICE] = BoardConfig::ACTIVE.name;
++#if CROSSPOINT_ANDROID
++  rowValues_[ITEM_DEVICE] = std::string(ESP.getChipModel()) + " / " + BoardConfig::ACTIVE.name;
++#endif
+ #if FREEINK_DEVICE_EEGO_A4
+   uint32_t uid = 0;
+   if (HalSystem::getEegoUid(uid)) {
+@@ -160,24 +168,56 @@ void AboutActivity::onEnter() {
+   }
+ #endif
+   rowValues_[ITEM_FIRMWARE] = CROSSPOINT_VERSION;
++#if CROSSPOINT_ANDROID
++  {
++    char release[32] = {0};
++    __system_property_get("ro.build.version.release", release);
++    snprintf(buf, sizeof(buf), "Android %s", release[0] ? release : "?");
++    rowValues_[ITEM_CHIP] = buf;
++    struct statvfs st {};
++    if (::statvfs("/data", &st) == 0) {
++      rowValues_[ITEM_FLASH] = formatBytes(static_cast<uint64_t>(st.f_blocks) * st.f_frsize);
++    } else {
++      rowValues_[ITEM_FLASH] = "Unknown";
++    }
++  }
++#else
+   snprintf(buf, sizeof(buf), "%s rev %u", ESP.getChipModel(), static_cast<unsigned>(ESP.getChipRevision()));
+   rowValues_[ITEM_CHIP] = buf;
+   snprintf(buf, sizeof(buf), "%u MB", static_cast<unsigned>(ESP.getFlashChipSize() / (1024u * 1024u)));
+   rowValues_[ITEM_FLASH] = buf;
++#endif
+   // The profile names a boot default; boards that probe their panel (Picco,
+   // Sticky) can run another driver, and the driver knows which.
+   const char* liveController = display.controllerName();
++#if CROSSPOINT_ANDROID
++  rowValues_[ITEM_DISPLAY] = "Android View";
++#else
+   rowValues_[ITEM_DISPLAY] =
+       liveController ? liveController : displayControllerName(BoardConfig::ACTIVE.displayController);
++#endif
+ #if FREEINK_DEVICE_PICCO
+   const char* panel = display.panelName();
+   rowValues_[ITEM_PANEL] = panel ? panel : "Unknown";
+ #endif
++#if CROSSPOINT_ANDROID
++  // The physical panel frame is landscape (e.g. 984x480); report the portrait
++  // logical resolution the reader lays out in (480x984), unscaled by the UI
++  // scale factor (getScreenWidth() would return 400x820 at 1.2x).
++  {
++    const int pw = renderer.getDisplayWidth();
++    const int ph = renderer.getDisplayHeight();
++    snprintf(buf, sizeof(buf), "%dx%d", pw < ph ? pw : ph, pw < ph ? ph : pw);
++  }
++  rowValues_[ITEM_RESOLUTION] = buf;
++  rowValues_[ITEM_TOUCH] = "Multi-touch";
++#else
+   snprintf(buf, sizeof(buf), "%ux%u", static_cast<unsigned>(BoardConfig::ACTIVE.displayWidth),
+            static_cast<unsigned>(BoardConfig::ACTIVE.displayHeight));
+   rowValues_[ITEM_RESOLUTION] = buf;
+   const char* touch = touchControllerName(BoardConfig::ACTIVE.touch.controller);
+   rowValues_[ITEM_TOUCH] = touch ? touch : "No";
++#endif
+   rowValues_[ITEM_FRONTLIGHT] = Frontlight.present() ? "Yes" : "No";
+   rowValues_[ITEM_RTC] = halClock.isAvailable() ? "Yes" : "No";
+   rowValues_[ITEM_IMU] = halTiltSensor.isAvailable() ? "Yes" : "No";
 diff --git a/src/activities/settings/OtaUpdateActivity.cpp b/src/activities/settings/OtaUpdateActivity.cpp
 index a348bef..42e9bc4 100644
 --- a/src/activities/settings/OtaUpdateActivity.cpp
@@ -417,10 +686,20 @@ index 3fd2799..dc8a6ee 100644
    DownloadFonts,
    TextSettings,
 diff --git a/src/network/CrossPointWebServer.cpp b/src/network/CrossPointWebServer.cpp
-index 78be1e3..0d50564 100644
+index 78be1e3..8525293 100644
 --- a/src/network/CrossPointWebServer.cpp
 +++ b/src/network/CrossPointWebServer.cpp
-@@ -394,6 +394,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
+@@ -7,6 +7,9 @@
+ #include <DeviceSecret.h>
+ #include <FsHelpers.h>
+ #include <HalGPIO.h>
++#if CROSSPOINT_ANDROID
++#include <HalDisplay.h>
++#endif
+ #include <HalMemory.h>
+ #include <HalStorage.h>
+ #include <HiddenItems.h>
+@@ -394,6 +397,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
    LOG_DBG("WEB", "WebDAV handler initialized");
  
    server->begin();
@@ -430,7 +709,7 @@ index 78be1e3..0d50564 100644
  
    // Start WebSocket server for fast binary uploads
    LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-@@ -401,6 +404,10 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
+@@ -401,6 +407,10 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
    std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
    wsInstance = const_cast<CrossPointWebServer*>(this);
    wsServer->begin();
@@ -441,7 +720,7 @@ index 78be1e3..0d50564 100644
    wsServer->onEvent(wsEventCallback);
    LOG_DBG("WEB", "WebSocket server started");
  
-@@ -442,6 +449,7 @@ void CrossPointWebServer::resumeTransferServices() {
+@@ -442,6 +452,7 @@ void CrossPointWebServer::resumeTransferServices() {
        wsServer.reset(ws);
        std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
        wsServer->begin();
@@ -449,6 +728,24 @@ index 78be1e3..0d50564 100644
        wsServer->onEvent(wsEventCallback);
      } else {
        LOG_ERR("WEB", "OOM: WebSocket server restart");
+@@ -697,9 +708,16 @@ void CrossPointWebServer::handleStatus() const {
+   doc["device"] = BoardConfig::ACTIVE.name;
+ #endif
+   // Portrait short x long edge, so the EPUB optimizer can size images for
+-  // panels it has no built-in profile for.
++  // panels it has no built-in profile for. On Android the panel is sized to the
++  // phone screen at startup (HalDisplay::configure), so report that instead of
++  // the 800x480 profile default.
++#if CROSSPOINT_ANDROID
++  doc["screenWidth"] = std::min(display.getDisplayWidth(), display.getDisplayHeight());
++  doc["screenHeight"] = std::max(display.getDisplayWidth(), display.getDisplayHeight());
++#else
+   doc["screenWidth"] = std::min(BoardConfig::ACTIVE.displayWidth, BoardConfig::ACTIVE.displayHeight);
+   doc["screenHeight"] = std::max(BoardConfig::ACTIVE.displayWidth, BoardConfig::ACTIVE.displayHeight);
++#endif
+ 
+   char snBuf[33] = {0};
+   bool valid = false;
 diff --git a/src/network/CrossPointWebServer.h b/src/network/CrossPointWebServer.h
 index 420b312..0fe9bd0 100644
 --- a/src/network/CrossPointWebServer.h

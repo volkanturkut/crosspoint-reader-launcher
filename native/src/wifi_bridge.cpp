@@ -6,6 +6,7 @@
 // networks through the system's WifiNetworkSpecifier prompt.
 #include <Network.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <android/log.h>
 #include <jni.h>
 
@@ -342,6 +343,26 @@ void WiFiClass::scanDelete() {
   std::lock_guard<std::mutex> lock(g_scanMutex);
   g_scan.clear();
   g_scanCount = WIFI_SCAN_FAILED;
+}
+
+// The phone's real Wi-Fi MAC (the shim's esp_read_mac used to return a fake
+// constant). WifiBridge.java reads it from NetworkInterface.getHardwareAddress();
+// when Android does not expose it, keep a stable locally-administered value.
+esp_err_t esp_read_mac(uint8_t* mac, int) {
+  if (!mac) return ESP_FAIL;
+  const String m = WiFi.macAddress();
+  unsigned v[6] = {0};
+  if (std::sscanf(m.c_str(), "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+    bool allZero = true;
+    for (int i = 0; i < 6; i++) {
+      mac[i] = static_cast<uint8_t>(v[i] & 0xFF);
+      if (mac[i] != 0) allZero = false;
+    }
+    if (!allZero) return ESP_OK;
+  }
+  static const uint8_t kFallback[6] = {0x02, 0x43, 0x50, 0x41, 0x4E, 0x44};
+  for (int i = 0; i < 6; i++) mac[i] = kFallback[i];
+  return ESP_OK;
 }
 
 // ---------------------------------------------------------------- Network.h

@@ -3,7 +3,8 @@
 // Backed by the phone's real Wi-Fi through JNI (see app/.../WifiBridge.java and
 // native/src/wifi_bridge.cpp): status, IP, SSID/BSSID, RSSI, channel, scanning
 // and joining networks (system WifiNetworkSpecifier prompt) all reflect the
-// Android device. There is no access-point mode (softAP) on Android.
+// Android device. softAP() starts Android's local-only hotspot (the system
+// chooses the SSID/passphrase; softAPSSID()/softAPPassword() report it).
 #pragma once
 
 #include <Arduino.h>

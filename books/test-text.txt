@@ -1,0 +1,15 @@
+AUDIT PLAIN TEXT BOOK
+
+This is a plain UTF-8 text file opened by the CrossPoint reflowable reader on Android.
+
+Chapter One
+
+It was a bright cold day in April, and the clocks were striking thirteen. The phone lay on the desk, its e-ink style page crisp and its buttons responsive. A long paragraph follows so that the reflow engine has to wrap lines, justify them and paginate across more than one screen.
+
+The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump! Sphinx of black quartz, judge my vow. The five boxing wizards jump quickly, and the public reader renders them all.
+
+Chapter Two
+
+Wind turbines generate electricity from kinetic energy of air. Solar panels convert light into current. Both feed the battery, and the battery feeds the reader. A phone as a launcher is a different beast: it is always on, always connected, and always ready to show a page.
+
+The End.

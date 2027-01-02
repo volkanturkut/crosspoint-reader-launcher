@@ -63,6 +63,7 @@ final class WifiBridge {
     private static volatile int sysFreq = 0;
     private static volatile boolean sysWifi = false;
     private static volatile String sysMac = "02:00:00:00:00:00";
+    private static volatile String stableMac;
 
     // ---- a join the firmware requested (WifiNetworkSpecifier)
     private static volatile int state = WL_DISCONNECTED;
@@ -236,19 +237,8 @@ final class WifiBridge {
         appCtx = context.getApplicationContext();
         wifiManager = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
         connManager = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
-        try {
-            java.net.NetworkInterface ni = java.net.NetworkInterface.getByName("wlan0");
-            if (ni != null && ni.getHardwareAddress() != null && ni.getHardwareAddress().length == 6) {
-                StringBuilder sb = new StringBuilder();
-                for (byte b : ni.getHardwareAddress()) {
-                    if (sb.length() > 0) sb.append(':');
-                    sb.append(String.format("%02x", b & 0xFF));
-                }
-                sysMac = sb.toString();
-            }
-        } catch (Exception e) {
-            // keep placeholder
-        }
+        // The Wi-Fi interface's hardware address is not readable by apps on
+        // Android 10+; getMac() derives a stable device MAC from ANDROID_ID.
         // Track the system default network for the lifetime of the process.
         try {
             connManager.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
@@ -405,9 +395,37 @@ final class WifiBridge {
     }
 
     static String getMac() {
-        // WifiInfo.getMacAddress() is a fixed placeholder on modern Android;
-        // use the factory MAC when the system exposes it.
-        return sysMac;
+        // NetworkInterface.getByName("wlan0").getHardwareAddress() is blocked
+        // by SELinux on Android 10+ (the sysfs node is root-only) and
+        // WifiInfo.getMacAddress() is a constant placeholder, so the old code
+        // showed 02:00:00:00:00:00 on the Wi-Fi screen and About. The REAL
+        // Wi-Fi MAC is also randomized per network on Android 10+, so it can't
+        // be used as a device identity anyway. Derive a stable, unique,
+        // locally-administered MAC from ANDROID_ID instead (the same seed
+        // feeds the firmware's esp_read_mac(), which WifiCredentialStore uses
+        // to obfuscate stored passwords - it must never change between runs).
+        if (stableMac == null) {
+            String seed = "crosspoint-android";
+            try {
+                String id = android.provider.Settings.Secure.getString(
+                        appCtx.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+                if (id != null && !id.isEmpty()) seed = id;
+            } catch (Throwable ignored) {
+            }
+            int h = seed.hashCode() * 0x9E3779B1 + 0x5043414E;
+            int[] b = new int[6];
+            b[0] = 0x02;  // locally administered, unicast
+            for (int i = 1; i < 6; i++) {
+                b[i] = (h >>> (8 * (i - 1))) & 0xFF;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 6; i++) {
+                if (sb.length() > 0) sb.append(':');
+                sb.append(String.format("%02x", b[i]));
+            }
+            stableMac = sb.toString();
+        }
+        return stableMac;
     }
 
     // ------------------------------------------------------------ join / leave

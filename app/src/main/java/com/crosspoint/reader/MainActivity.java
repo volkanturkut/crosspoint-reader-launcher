@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     final Handler mainHandler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver batteryReceiver;
     private BroadcastReceiver screenReceiver;
+    private BroadcastReceiver pinchReceiver;  // debug builds: PINCH injector
     private static volatile boolean keepAwake = true;
 
     @Override
@@ -138,6 +139,7 @@ public class MainActivity extends Activity {
             };
             IntentFilter pf = new IntentFilter("com.crosspoint.reader.PINCH");
             pf.addAction("com.crosspoint.reader.PINCH_POINTS");
+            pinchReceiver = pinch;
             registerReceiver(pinch, pf, Context.RECEIVER_EXPORTED);
         } catch (Throwable t) {
             Log.w(TAG, "pinch injector registration failed", t);
@@ -260,6 +262,14 @@ public class MainActivity extends Activity {
                 Log.w(TAG, "screen receiver unregister failed", e);
             }
             screenReceiver = null;
+        }
+        if (pinchReceiver != null) {
+            try {
+                unregisterReceiver(pinchReceiver);
+            } catch (Exception e) {
+                Log.w(TAG, "pinch receiver unregister failed", e);
+            }
+            pinchReceiver = null;
         }
         if (instance == this) instance = null;
         super.onDestroy();
